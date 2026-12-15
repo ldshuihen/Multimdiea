@@ -1,0 +1,31 @@
+#include <windows.h>
+
+IDI_ICON1 ICON DISCARDABLE "app.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     3,0,0,0
+PRODUCTVERSION  3,0,0,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          VOS__WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName",      "MultimediaWorkbench\0"
+            VALUE "FileDescription",  "Local Multimedia Workbench\0"
+            VALUE "FileVersion",      "3.0.0.0\0"
+            VALUE "InternalName",     "MultimediaWorkbench\0"
+            VALUE "OriginalFilename", "MultimediaWorkbench.exe\0"
+            VALUE "ProductName",      "MultimediaWorkbench\0"
+            VALUE "ProductVersion",   "3.0.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

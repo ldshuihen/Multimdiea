@@ -1,0 +1,29 @@
+# Build directories
+build/
+out/
+cmake-build-*/
+
+# Downloaded SDKs & build distributions
+deps/
+dist/
+
+# IDE & OS files
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+Desktop.ini
+
+# Runtime cache & test artifacts
+*.peaks
+*.part.*
+
+# Local secrets & runtime configs (keep on local PC only, never push to GitHub)
+.env
+.env.*
+*.local.json
+*secrets*.json
+settings*.json
+*.key
+*.pem
