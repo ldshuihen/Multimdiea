@@ -114,7 +114,18 @@ jobs:
 
       - name: Run Unit & Integration Tests
         shell: pwsh
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          $coreLog = Join-Path $env:TEMP "mm_core_test.txt"
+          $uiLog  = Join-Path $env:TEMP "mm_ui_test.txt"
+          & "$PWD\build\tests\multimedia_tests.exe" -o "$coreLog,txt"
+          $coreExit = $LASTEXITCODE
+          if (Test-Path $coreLog) { Get-Content $coreLog }
+          & "$PWD\build\tests\multimedia_ui_tests.exe" -o "$uiLog,txt"
+          $uiExit = $LASTEXITCODE
+          if (Test-Path $uiLog) { Get-Content $uiLog }
+          if ($coreExit -ne 0 -or $uiExit -ne 0) {
+            throw "Tests failed: coreExit=$coreExit uiExit=$uiExit"
+          }
 
       - name: Clean-PATH GUI Smoke Test
         shell: pwsh
