@@ -115,7 +115,7 @@ void* MpvVideoWidget::getProcAddress(void* ctx, const char* name) {
 }
 
 void MpvVideoWidget::initializeGL() {
-    if (!m_mpv || m_mpvGL) {
+    if (!m_mpv || m_mpvGL || !context() || !context()->isValid()) {
         return;
     }
 
