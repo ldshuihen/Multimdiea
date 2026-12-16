@@ -1207,7 +1207,7 @@ QStringList TranscodeQueueManager::buildFfmpegArgs(const ConvertTask& task,
         preset.exportMode == ExportMode::ConcatKeepVideo) {
         args << QStringLiteral("-i") << task.sourcePath;
         if (!filterScriptPath.isEmpty()) {
-            args << QStringLiteral("-filter_complex_script") << filterScriptPath;
+            args << QStringLiteral("-/filter_complex") << filterScriptPath;
         } else {
             const QString inlineScript = buildConcatFilterScript(task, true);
             args << QStringLiteral("-filter_complex") << inlineScript;
@@ -1241,7 +1241,7 @@ QStringList TranscodeQueueManager::buildFfmpegArgs(const ConvertTask& task,
             args << QStringLiteral("-i") << src.filePath;
         }
         if (!filterScriptPath.isEmpty()) {
-            args << QStringLiteral("-filter_complex_script") << filterScriptPath;
+            args << QStringLiteral("-/filter_complex") << filterScriptPath;
         } else {
             args << QStringLiteral("-filter_complex") << buildSpliceFilterScript(task);
         }
@@ -1563,7 +1563,7 @@ void TranscodeQueueManager::startTask(ConvertTask& task) {
         scriptPath = QDir(QFileInfo(task.outputPath).absolutePath())
                          .filePath(QStringLiteral(".concat_%1.ffscript").arg(task.taskId));
         QFile sf(scriptPath);
-        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             sf.write(scriptContent.toUtf8());
             sf.close();
         }
@@ -1573,7 +1573,7 @@ void TranscodeQueueManager::startTask(ConvertTask& task) {
         scriptPath = QDir(QFileInfo(task.outputPath).absolutePath())
                          .filePath(QStringLiteral(".splice_%1.ffscript").arg(task.taskId));
         QFile sf(scriptPath);
-        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             sf.write(scriptContent.toUtf8());
             sf.close();
         }
