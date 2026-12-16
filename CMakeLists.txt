@@ -28,6 +28,24 @@ set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_SOURCE_DIR}/deps/whisper.cpp" whisper_build EXCLUDE_FROM_ALL)
 
+# Older MinGW-w64 toolchains (e.g. Qt 6.8's mingw1310_64) lack THREAD_POWER_THROTTLING_STATE
+# in <windows.h>, which ggml-cpu.c enables whenever _WIN32_WINNT >= 0x0602.
+if(WIN32 AND TARGET ggml-cpu)
+    include(CheckCSourceCompiles)
+    check_c_source_compiles("
+        #include <windows.h>
+        int main(void) {
+            THREAD_POWER_THROTTLING_STATE s;
+            s.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+            (void)ThreadPowerThrottling;
+            return 0;
+        }
+    " MM_HAS_THREAD_POWER_THROTTLING)
+    if(NOT MM_HAS_THREAD_POWER_THROTTLING)
+        target_compile_definitions(ggml-cpu PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+    endif()
+endif()
+
 # Locate FFmpeg headers & libraries
 find_path(FFMPEG_INCLUDE_DIR NAMES libavformat/avformat.h
     HINTS "${FFMPEG_ROOT}/include"
@@ -192,7 +210,7 @@ if(WIN32)
         )
     endif()
 
-    find_program(WINDEPLOYQT_EXE windeployqt HINTS "${LOCAL_QT_PREFIX}/bin")
+    find_program(WINDEPLOYQT_EXE windeployqt HINTS "${LOCAL_QT_PREFIX}/bin" "$ENV{QT_ROOT_DIR}/bin")
     if(WINDEPLOYQT_EXE)
         add_custom_command(TARGET MultimediaWorkbench POST_BUILD
             COMMAND "${WINDEPLOYQT_EXE}" --no-translations --no-opengl-sw "$<TARGET_FILE:MultimediaWorkbench>"
