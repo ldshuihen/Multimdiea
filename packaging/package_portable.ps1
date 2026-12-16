@@ -5,7 +5,12 @@ $root = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $root "build"
 $distRoot = Join-Path $root "dist"
 $stageDir = Join-Path $distRoot "portable"
-$zipPath = Join-Path $distRoot "MultimediaWorkbench-Portable-3.0.0-win64.zip"
+$cmakeText = Get-Content (Join-Path $root "CMakeLists.txt") -Raw
+$version = "3.4.0"
+if ($cmakeText -match 'project\(MultimediaWorkbench\s+VERSION\s+(\d+\.\d+\.\d+)') {
+    $version = $Matches[1]
+}
+$zipPath = Join-Path $distRoot "MultimediaWorkbench-Portable-$version-win64.zip"
 
 if (-not (Test-Path (Join-Path $buildDir "MultimediaWorkbench.exe"))) {
     throw "MultimediaWorkbench.exe not found in $buildDir. Build Release first."
