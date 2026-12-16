@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ToastOverlay.hpp"
 #include "core/AudioPcmWindowProvider.hpp"
 #include "core/MediaProbe.hpp"
 #include "core/MediaTypes.hpp"
@@ -13,7 +14,9 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
+#include <QProgressBar>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSlider>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -38,6 +41,13 @@ enum class WorkspaceLayoutPreset {
     AudioFocus
 };
 
+enum class VideoViewportMode {
+    Normal,
+    Minimized,
+    Maximized,
+    Fullscreen
+};
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -49,13 +59,18 @@ public:
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private slots:
     void onImportFiles();
     void onImportFolder();
+    void onSaveProject();
+    void onOpenProject();
+    void onToggleTheme();
     void onAssetSelected(const QString& assetId);
     void onAssetRemoved(const QString& assetId);
+    void onAssetsRemoved(const QStringList& assetIds);
     void onAudioTrackChanged(int audioIndex);
     void onClipRegionChanged(const mm::ClipRegion& region);
     void onExportCurrentRequested();
@@ -65,6 +80,8 @@ private slots:
     void onExportAllMarkersRequested();
     void onRunSilenceDetection();
     void onOpenSubtitleDialog();
+    void onExtractEmbeddedSubtitle();
+    void onAnalyzeAudioLoudness();
     void onOpenSettingsDialog();
     void onCaptureFrameToCover();
     void onCaptureFrameSnapshot();
@@ -79,9 +96,19 @@ private:
     void connectSignals();
     void rebuildRecentMenu();
     void applyAppSettings();
+    void applyShortcutPreset(ShortcutPreset preset);
+    void saveAutosaveProjectDraft() const;
+    void applyUiTheme(UiTheme theme);
+    void refreshThemeIcons(bool light);
+    void showToast(const QString& message, ToastLevel level = ToastLevel::Info, int durationMs = 3600);
+    bool loadProjectFromPath(const QString& path);
     void openSettingsAtTab(int initialTab);
-    void applyWindowsDarkTitleBar();
+    void applyWindowsDarkTitleBar(bool useDark = true);
     void applyWorkspacePreset(WorkspaceLayoutPreset preset, bool persist = false);
+    void setTimelineCollapsed(bool collapsed);
+    void setRealtimeSpectrumEnabled(bool enabled, bool persist = false);
+    void setVideoViewportMode(VideoViewportMode mode);
+    void setAlwaysOnTop(bool enabled);
     void restoreWorkspaceLayout();
     void saveWorkspaceLayout() const;
     void applyWorkbenchSubtitles(const std::vector<SubtitleSegment>& subs, const QString& externalFilePath = {});
@@ -127,6 +154,7 @@ private:
     void updateTimelineZoomHud();
     void updatePlaybackButtonsState();
     void updateLoopPlayback();
+    void updateGlobalQueueStatusBar();
 
     AudioPcmWindowProvider m_pcmProvider;
     WaveformExtractor m_waveExtractor;
@@ -147,7 +175,14 @@ private:
     QString m_workbenchSubtitleSrtPath;
     QString m_pendingInitialSubPath;
     QTimer m_subOverlayTimer;
+    QTimer m_autosaveTimer;
     SubtitleBurnStyle m_pendingOverlayStyle;
+
+    QShortcut* m_scLoop = nullptr;
+    QShortcut* m_scSplit = nullptr;
+    QShortcut* m_scSliceSel = nullptr;
+    QShortcut* m_scCrop = nullptr;
+    QShortcut* m_scMerge = nullptr;
 
     struct TimelineEditSnapshot {
         std::vector<SegmentMarker> markers;
@@ -169,12 +204,43 @@ private:
     QMenu* m_recentMenu = nullptr;
 
     // UI Components
+    QToolBar* m_mainToolBar = nullptr;
     QLabel* m_lblHeaderInfo = nullptr;
     StudioSplitter* m_mainVerticalSplit = nullptr;
     StudioSplitter* m_upperSplit = nullptr;
     StudioSplitter* m_centerSplit = nullptr;
     QAction* m_actToggleLeftPanel = nullptr;
     QAction* m_actToggleRightPanel = nullptr;
+    QAction* m_actToggleTimeline = nullptr;
+    QAction* m_actToggleSpectrum = nullptr;
+    QWidget* m_videoStageContainer = nullptr;
+    QWidget* m_specContainer = nullptr;
+    QWidget* m_specModeFrame = nullptr;
+    QLabel* m_lblSpecTitle = nullptr;
+    QPushButton* m_btnToggleSpectrum = nullptr;
+    QWidget* m_waveContainer = nullptr;
+    QWidget* m_waveBodyWidget = nullptr;
+    QWidget* m_waveTopControls = nullptr;
+    QPushButton* m_btnToggleTimeline = nullptr;
+    QPushButton* m_btnVideoMinimize = nullptr;
+    QPushButton* m_btnVideoMaximize = nullptr;
+    QPushButton* m_btnVideoFullscreen = nullptr;
+    QPushButton* m_btnVideoRotate = nullptr;
+    QPushButton* m_btnVideoSnapshot = nullptr;
+    QPushButton* m_btnVideoPin = nullptr;
+    QComboBox* m_comboVideoAspect = nullptr;
+    VideoViewportMode m_videoViewportMode = VideoViewportMode::Normal;
+    int m_videoRotateDeg = 0;
+    bool m_savedLeftVisible = true;
+    bool m_savedRightVisible = true;
+    bool m_savedSpecVisible = true;
+    bool m_savedTimelineCollapsed = false;
+    bool m_savedWasWindowMaximized = false;
+    QList<int> m_savedCenterSizes;
+    bool m_timelineCollapsed = false;
+    int m_savedTimelineHeight = 215;
+    bool m_realtimeSpectrumEnabled = true;
+    int m_savedSpecHeight = 128;
     bool m_userAdjustedCenterSplit = false;
     bool m_layoutRestored = false;
     QStackedWidget* m_stageStack = nullptr;
@@ -189,10 +255,19 @@ private:
     QPushButton* m_btnModeOsc = nullptr;
     QPushButton* m_btnModeSpec = nullptr;
     QPushButton* m_btnModeMeter = nullptr;
-    QPushButton* m_btnTopPlay = nullptr;
-    QPushButton* m_btnTopPause = nullptr;
-    QPushButton* m_btnTopStop = nullptr;
+    QPushButton* m_btnImportFiles = nullptr;
+    QPushButton* m_btnImportDir = nullptr;
+    QPushButton* m_btnOpenProj = nullptr;
+    QPushButton* m_btnSaveProj = nullptr;
+    QPushButton* m_btnSubtitle = nullptr;
+    QPushButton* m_btnSettings = nullptr;
     QPushButton* m_btnTopVideoToAudio = nullptr;
+    QPushButton* m_btnThemeToggle = nullptr;
+    QWidget* m_globalQueueWidget = nullptr;
+    QPushButton* m_btnGlobalQueueStatus = nullptr;
+    QProgressBar* m_progGlobalQueue = nullptr;
+    ToastOverlay* m_toast = nullptr;
+    QString m_currentProjectPath;
     QSlider* m_sliderSeek = nullptr;
     QLabel* m_lblSeekCur = nullptr;
     QLabel* m_lblSeekTotal = nullptr;

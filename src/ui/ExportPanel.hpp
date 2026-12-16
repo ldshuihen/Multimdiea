@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CollapsibleSection.hpp"
 #include "core/MediaTypes.hpp"
 #include <QCheckBox>
 #include <QComboBox>
@@ -37,6 +38,7 @@ public:
     void setCoverImagePath(const QString& path);
     void setExternalAudioPath(const QString& path);
     void setSubtitleFilePath(const QString& path);
+    void setVideoRotateDegrees(int degrees);
 
     [[nodiscard]] TranscodePreset buildPreset() const;
     [[nodiscard]] SubtitleBurnStyle activeBurnStyle() const { return m_burnStyle; }
@@ -66,6 +68,8 @@ signals:
     void exportAllMarkersRequested();
     void captureFrameCoverRequested();
     void previewMuxAudioRequested(const QString& audioPath);
+    void extractEmbeddedSubtitleRequested();
+    void syncPreviewRotateRequested();
     void openDeliverySettingsRequested();
     void exportCurrentRequested();
     void enqueueCurrentRequested();
@@ -77,6 +81,7 @@ private slots:
 
 private:
     void updateActionAvailability();
+    void refreshSectionSummaries();
     void refreshBurnStyleSummary();
     void refreshTimelineClipList();
     void refreshSpliceSourcesList();
@@ -88,12 +93,13 @@ private:
     std::vector<SpliceSourceItem> m_spliceSources;
     SubtitleBurnStyle m_burnStyle;
     VideoQualityPreset m_videoQuality = VideoQualityPreset::Balanced;
+    VideoEncoderBackend m_videoEncoder = VideoEncoderBackend::Auto;
     bool m_updatingUi = false;
 
     QComboBox* m_comboMode = nullptr;
 
-    // Audio format group
-    QGroupBox* m_encGroup = nullptr;
+    // Audio format drawer
+    CollapsibleSection* m_encGroup = nullptr;
     QComboBox* m_comboFormat = nullptr;
     QComboBox* m_comboTrack = nullptr;
     QComboBox* m_comboBitrate = nullptr;
@@ -101,14 +107,15 @@ private:
     QComboBox* m_comboChannels = nullptr;
     QComboBox* m_comboWavDepth = nullptr;
 
-    // Audio DSP group
-    QGroupBox* m_dspGroup = nullptr;
+    // Audio DSP drawer
+    CollapsibleSection* m_dspGroup = nullptr;
     QCheckBox* m_checkLivePreview = nullptr;
     QDoubleSpinBox* m_spinVolumeDb = nullptr;
     QDoubleSpinBox* m_spinTempo = nullptr;
     QDoubleSpinBox* m_spinFadeIn = nullptr;
     QDoubleSpinBox* m_spinFadeOut = nullptr;
     QCheckBox* m_checkNormalize = nullptr;
+    QCheckBox* m_checkTwoPassLoudnorm = nullptr;
     QComboBox* m_comboLoudnessStd = nullptr;
     QCheckBox* m_checkDenoise = nullptr;
     QCheckBox* m_checkHighpass = nullptr;
@@ -116,18 +123,33 @@ private:
     QDoubleSpinBox* m_spinEqMidDb = nullptr;
     QDoubleSpinBox* m_spinEqHighDb = nullptr;
 
-    // Video + External audio mux group
-    QGroupBox* m_muxGroup = nullptr;
+    // Video transform / watermark / GIF drawer
+    CollapsibleSection* m_videoGroup = nullptr;
+    QComboBox* m_comboResolution = nullptr;
+    QComboBox* m_comboFps = nullptr;
+    QComboBox* m_comboRotate = nullptr;
+    QPushButton* m_btnSyncRotate = nullptr;
+    QWidget* m_watermarkRowWidget = nullptr;
+    QLineEdit* m_editWatermarkPath = nullptr;
+    QPushButton* m_btnBrowseWatermark = nullptr;
+    QComboBox* m_comboWatermarkCorner = nullptr;
+    QSpinBox* m_spinWatermarkOpacity = nullptr;
+
+    // Video + External audio mux drawer
+    CollapsibleSection* m_muxGroup = nullptr;
     QLineEdit* m_editExtAudio = nullptr;
     QPushButton* m_btnBrowseExtAudio = nullptr;
     QPushButton* m_btnPreviewExtAudio = nullptr;
     QComboBox* m_comboMuxMode = nullptr;
 
-    // Subtitle burn-in group
-    QGroupBox* m_subBurnGroup = nullptr;
+    // Subtitle burn-in / soft-sub drawer
+    CollapsibleSection* m_subBurnGroup = nullptr;
     QLineEdit* m_editSubtitlePath = nullptr;
     QPushButton* m_btnBrowseSubtitle = nullptr;
     QPushButton* m_btnUseWorkbenchSub = nullptr;
+    QPushButton* m_btnExtractEmbeddedSub = nullptr;
+    QCheckBox* m_checkSoftSubMkv = nullptr;
+    QWidget* m_subStyleControlsBox = nullptr;
     QFontComboBox* m_comboSubFont = nullptr;
     QSpinBox* m_spinSubFontSize = nullptr;
     QComboBox* m_comboSubAlign = nullptr;
@@ -142,8 +164,8 @@ private:
     QLabel* m_lblBurnStyleSummary = nullptr;
     QPushButton* m_btnEditBurnStyle = nullptr;
 
-    // Silence & timeline clip concat group
-    QGroupBox* m_concatGroup = nullptr;
+    // Silence & timeline clip concat drawer
+    CollapsibleSection* m_concatGroup = nullptr;
     QLabel* m_lblConcatInfo = nullptr;
     QListWidget* m_listTimelineClips = nullptr;
     QPushButton* m_btnClipUp = nullptr;
@@ -159,8 +181,8 @@ private:
     QDoubleSpinBox* m_spinConcatCrossfade = nullptr;
     QPushButton* m_btnDetectSilenceForConcat = nullptr;
 
-    // Multi-file splice group
-    QGroupBox* m_spliceGroup = nullptr;
+    // Multi-file splice drawer
+    CollapsibleSection* m_spliceGroup = nullptr;
     QLabel* m_lblSpliceInfo = nullptr;
     QListWidget* m_listSpliceFiles = nullptr;
     QPushButton* m_btnSpliceAddFiles = nullptr;
@@ -171,8 +193,8 @@ private:
     QPushButton* m_btnSpliceClear = nullptr;
     QDoubleSpinBox* m_spinSpliceCrossfade = nullptr;
 
-    // Metadata & Cover group
-    QGroupBox* m_metaGroup = nullptr;
+    // Metadata & Cover drawer
+    CollapsibleSection* m_metaGroup = nullptr;
     QLineEdit* m_editTitle = nullptr;
     QLineEdit* m_editArtist = nullptr;
     QLineEdit* m_editAlbum = nullptr;
@@ -180,8 +202,8 @@ private:
     QPushButton* m_btnBrowseCover = nullptr;
     QPushButton* m_btnCaptureCover = nullptr;
 
-    // Clip / Marker group
-    QGroupBox* m_rangeGroup = nullptr;
+    // Clip / Marker drawer
+    CollapsibleSection* m_rangeGroup = nullptr;
     QRadioButton* m_radioFull = nullptr;
     QRadioButton* m_radioClip = nullptr;
     QLineEdit* m_editStart = nullptr;
@@ -191,7 +213,8 @@ private:
     QPushButton* m_btnAddMarker = nullptr;
     QPushButton* m_btnExportMarkers = nullptr;
 
-    // Output directory
+    // Output directory drawer
+    CollapsibleSection* m_outGroup = nullptr;
     QLineEdit* m_editOutputDir = nullptr;
     QPushButton* m_btnBrowseDir = nullptr;
     QCheckBox* m_checkExportToSourceDir = nullptr;

@@ -1,4 +1,5 @@
 #include "SpectrumWidget.hpp"
+#include "ThemePalette.hpp"
 
 #include <QLinearGradient>
 #include <QPainter>
@@ -28,7 +29,7 @@ void SpectrumWidget::setTimeProvider(std::function<double()> timeFn) {
 
 void SpectrumWidget::setPlaying(bool playing) {
     m_playing = playing;
-    if (m_playing && m_hasAudio && !m_timer.isActive()) {
+    if (m_analysisEnabled && m_playing && m_hasAudio && !m_timer.isActive()) {
         m_timer.start();
     } else if (!m_timer.isActive()) {
         update();
@@ -43,10 +44,34 @@ void SpectrumWidget::setHasAudio(bool hasAudio) {
         std::fill(m_oscSamples.begin(), m_oscSamples.end(), 0.0f);
         m_meterPeakL = m_meterPeakR = m_meterRmsL = m_meterRmsR = m_meterHoldL = m_meterHoldR = 0.0f;
         if (!m_spectrogramImg.isNull()) {
-            m_spectrogramImg.fill(QColor(11, 14, 20));
+            m_spectrogramImg.fill(mm::theme::isLight() ? QColor(246, 249, 253) : QColor(11, 14, 20));
         }
-    } else if (m_playing && !m_timer.isActive()) {
+    } else if (m_analysisEnabled && m_playing && !m_timer.isActive()) {
         m_timer.start();
+    }
+    update();
+}
+
+void SpectrumWidget::setAnalysisEnabled(bool enabled) {
+    if (m_analysisEnabled == enabled) {
+        return;
+    }
+    m_analysisEnabled = enabled;
+    if (!m_analysisEnabled) {
+        m_timer.stop();
+        std::fill(m_displayBands.begin(), m_displayBands.end(), 0.0f);
+        std::fill(m_peakCaps.begin(), m_peakCaps.end(), 0.0f);
+        std::fill(m_oscSamples.begin(), m_oscSamples.end(), 0.0f);
+        m_meterPeakL = m_meterPeakR = m_meterRmsL = m_meterRmsR = m_meterHoldL = m_meterHoldR = 0.0f;
+    } else if (m_playing && m_hasAudio && !m_timer.isActive()) {
+        m_timer.start();
+    }
+    update();
+}
+
+void SpectrumWidget::refreshTheme() {
+    if (!m_spectrogramImg.isNull()) {
+        m_spectrogramImg.fill(mm::theme::isLight() ? QColor(246, 249, 253) : QColor(11, 14, 20));
     }
     update();
 }
@@ -61,7 +86,7 @@ void SpectrumWidget::resizeEvent(QResizeEvent* event) {
     const int w = std::max(64, width());
     const int h = std::max(48, height());
     QImage resized(w, h, QImage::Format_RGB32);
-    resized.fill(QColor(11, 14, 20));
+    resized.fill(mm::theme::isLight() ? QColor(246, 249, 253) : QColor(11, 14, 20));
     if (!m_spectrogramImg.isNull()) {
         QPainter p(&resized);
         p.drawImage(QRect(0, 0, w, h), m_spectrogramImg);
@@ -71,6 +96,28 @@ void SpectrumWidget::resizeEvent(QResizeEvent* event) {
 
 QColor SpectrumWidget::spectrogramColor(float v) {
     const float x = std::clamp(v, 0.0f, 1.0f);
+    if (mm::theme::isLight()) {
+        if (x < 0.25f) {
+            const float t = x / 0.25f;
+            return QColor(static_cast<int>(246 - t * 38),
+                          static_cast<int>(249 - t * 18),
+                          static_cast<int>(253 - t * 3));
+        }
+        if (x < 0.55f) {
+            const float t = (x - 0.25f) / 0.30f;
+            return QColor(static_cast<int>(208 - t * 194),
+                          static_cast<int>(231 - t * 99),
+                          static_cast<int>(250 - t * 51));
+        }
+        if (x < 0.82f) {
+            const float t = (x - 0.55f) / 0.27f;
+            return QColor(static_cast<int>(14 + t * 220),
+                          static_cast<int>(132 - t * 20),
+                          static_cast<int>(199 - t * 175));
+        }
+        const float t = (x - 0.82f) / 0.18f;
+        return QColor(234, static_cast<int>(112 - t * 68), static_cast<int>(24 + t * 20));
+    }
     if (x < 0.25f) {
         const float t = x / 0.25f;
         return QColor(15, static_cast<int>(19 + t * 50), static_cast<int>(26 + t * 110));
@@ -94,7 +141,7 @@ QColor SpectrumWidget::spectrogramColor(float v) {
 void SpectrumWidget::appendSpectrogramColumn() {
     if (m_spectrogramImg.isNull()) {
         m_spectrogramImg = QImage(std::max(64, width()), std::max(48, height()), QImage::Format_RGB32);
-        m_spectrogramImg.fill(QColor(11, 14, 20));
+        m_spectrogramImg.fill(mm::theme::isLight() ? QColor(246, 249, 253) : QColor(11, 14, 20));
     }
     const int w = m_spectrogramImg.width();
     const int h = m_spectrogramImg.height();
@@ -208,10 +255,11 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     const QRectF r = rect();
-    painter.fillRect(r, QColor(11, 14, 20));
+    const bool light = mm::theme::isLight();
+    painter.fillRect(r, light ? QColor(247, 250, 253) : QColor(11, 14, 20));
 
     if (!m_hasAudio) {
-        painter.setPen(QColor(88, 102, 124));
+        painter.setPen(light ? QColor(100, 116, 139) : QColor(110, 124, 146));
         painter.drawText(r, Qt::AlignCenter, QStringLiteral("待接入音频信号  ·  支持 60fps 实时频谱 / 示波 / 语谱 / 电平表"));
         return;
     }
@@ -220,7 +268,7 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
         if (!m_spectrogramImg.isNull()) {
             painter.drawImage(rect(), m_spectrogramImg);
         }
-        painter.setPen(QColor(226, 232, 240, 180));
+        painter.setPen(light ? QColor(30, 41, 59, 200) : QColor(226, 232, 240, 180));
         QFont f = painter.font();
         f.setPointSize(8);
         painter.setFont(f);
@@ -247,16 +295,16 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
 
         QLinearGradient meterGrad(padL, 0, padL + barW, 0);
         meterGrad.setColorAt(0.0, QColor(16, 185, 129));   // -60 dB Green
-        meterGrad.setColorAt(0.75, QColor(250, 204, 21));  // -15..-3 dB Amber
+        meterGrad.setColorAt(0.75, QColor(245, 158, 11));  // -15..-3 dB Amber
         meterGrad.setColorAt(0.95, QColor(239, 68, 68));   // >-3 dB Red Clip
 
         auto drawChannelBar = [&](const QString& label, qreal y, float peak, float rms, float hold) {
-            painter.setPen(QColor(148, 163, 184));
+            painter.setPen(light ? QColor(51, 65, 85) : QColor(148, 163, 184));
             painter.drawText(QRectF(8, y, 24, barH), Qt::AlignCenter, label);
 
             const QRectF track(padL, y, barW, barH);
-            painter.fillRect(track, QColor(24, 30, 40));
-            painter.setPen(QColor(42, 50, 66));
+            painter.fillRect(track, light ? QColor(226, 232, 240) : QColor(24, 30, 40));
+            painter.setPen(light ? QColor(203, 213, 225) : QColor(42, 50, 66));
             painter.drawRect(track);
 
             const qreal normPeak = toNormDb(peak);
@@ -272,11 +320,14 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
 
             if (normHold > 0.01) {
                 const qreal hx = padL + barW * normHold;
-                painter.setPen(QPen(normHold > 0.94 ? QColor(248, 113, 113) : QColor(248, 250, 252), 2.0));
+                const QColor holdCol = normHold > 0.94
+                                           ? QColor(220, 38, 38)
+                                           : (light ? QColor(15, 23, 42) : QColor(248, 250, 252));
+                painter.setPen(QPen(holdCol, 2.0));
                 painter.drawLine(QPointF(hx, y + 1), QPointF(hx, y + barH - 1));
             }
 
-            painter.setPen(QColor(226, 232, 240));
+            painter.setPen(light ? QColor(15, 23, 42) : QColor(226, 232, 240));
             painter.drawText(QRectF(padL + barW + 8, y, 72, barH),
                              Qt::AlignLeft | Qt::AlignVCenter, dbText(hold));
         };
@@ -287,7 +338,7 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
         drawChannelBar(QStringLiteral("R"), yR, m_meterPeakR, m_meterRmsR, m_meterHoldR);
 
         // dB scale footer
-        painter.setPen(QColor(100, 116, 139));
+        painter.setPen(light ? QColor(71, 85, 105) : QColor(100, 116, 139));
         QFont f = painter.font();
         f.setPointSize(8);
         painter.setFont(f);
@@ -304,7 +355,7 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
     }
 
     // Subtle horizontal grid lines
-    painter.setPen(QPen(QColor(25, 32, 44), 1.0));
+    painter.setPen(QPen(light ? QColor(224, 231, 241) : QColor(25, 32, 44), 1.0));
     painter.drawLine(QPointF(0, r.height() * 0.25), QPointF(r.width(), r.height() * 0.25));
     painter.drawLine(QPointF(0, r.height() * 0.50), QPointF(r.width(), r.height() * 0.50));
     painter.drawLine(QPointF(0, r.height() * 0.75), QPointF(r.width(), r.height() * 0.75));
@@ -321,8 +372,8 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
         QLinearGradient grad(0, r.height() - padY, 0, padY);
         grad.setColorAt(0.0, QColor(2, 132, 199));
         grad.setColorAt(0.55, QColor(20, 184, 166));
-        grad.setColorAt(0.88, QColor(250, 204, 21));
-        grad.setColorAt(1.0, QColor(248, 113, 113));
+        grad.setColorAt(0.88, QColor(245, 158, 11));
+        grad.setColorAt(1.0, QColor(239, 68, 68));
 
         painter.setPen(Qt::NoPen);
         for (std::size_t i = 0; i < kNumBands; ++i) {
@@ -337,7 +388,7 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
             const qreal capVal = static_cast<qreal>(m_peakCaps[i]);
             if (capVal > 0.01) {
                 const qreal capY = r.height() - padY - capVal * drawH;
-                painter.setBrush(QColor(248, 250, 252, 210));
+                painter.setBrush(light ? QColor(3, 105, 161, 220) : QColor(248, 250, 252, 210));
                 painter.drawRect(QRectF(x, capY - 2.0, barW, 2.0));
             }
         }
@@ -361,9 +412,11 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
             }
         }
 
-        painter.setPen(QPen(QColor(56, 189, 248, 65), 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(light ? QColor(2, 132, 199, 55) : QColor(56, 189, 248, 65),
+                            5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.drawPath(path);
-        painter.setPen(QPen(QColor(125, 211, 252), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(light ? QColor(3, 105, 161) : QColor(125, 211, 252),
+                            2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.drawPath(path);
     }
 }

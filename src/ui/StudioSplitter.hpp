@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ThemePalette.hpp"
 #include <QEnterEvent>
 #include <QEvent>
 #include <QMouseEvent>
@@ -68,10 +69,18 @@ protected:
 
         const QRect r = rect();
         const bool active = m_hovered || m_pressed;
-        p.fillRect(r, active ? QColor(14, 24, 38) : QColor(15, 19, 26));
+        const bool light = mm::theme::isLight();
+        if (light) {
+            p.fillRect(r, active ? QColor(224, 242, 254) : QColor(238, 242, 247));
+        } else {
+            p.fillRect(r, active ? QColor(14, 24, 38) : QColor(13, 17, 23));
+        }
 
         if (active) {
-            p.setPen(QPen(m_pressed ? QColor(56, 189, 248, 220) : QColor(56, 189, 248, 120), 1.0));
+            const QColor lineCol = light
+                                       ? (m_pressed ? QColor(2, 132, 199, 210) : QColor(2, 132, 199, 120))
+                                       : (m_pressed ? QColor(56, 189, 248, 220) : QColor(56, 189, 248, 120));
+            p.setPen(QPen(lineCol, 1.0));
             if (orientation() == Qt::Horizontal) {
                 const int cx = r.width() / 2;
                 p.drawLine(cx, 2, cx, r.height() - 2);
@@ -82,7 +91,10 @@ protected:
         }
 
         p.setPen(Qt::NoPen);
-        p.setBrush(active ? QColor(56, 189, 248) : QColor(62, 74, 96));
+        const QColor pillCol = light
+                                   ? (active ? QColor(2, 132, 199) : QColor(180, 192, 208))
+                                   : (active ? QColor(56, 189, 248) : QColor(62, 74, 96));
+        p.setBrush(pillCol);
         if (orientation() == Qt::Horizontal) {
             const qreal pillW = active ? 3.5 : 3.0;
             const qreal pillH = std::min<qreal>(38.0, std::max<qreal>(14.0, r.height() * 0.25));

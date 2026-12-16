@@ -21,6 +21,7 @@ QJsonObject serializePreset(const TranscodePreset& p) {
     if (p.channels.has_value()) obj[QStringLiteral("channels")] = *p.channels;
     obj[QStringLiteral("wavBitDepth")] = p.wavBitDepth;
     obj[QStringLiteral("normalizeLoudness")] = p.normalizeLoudness;
+    obj[QStringLiteral("twoPassLoudnorm")] = p.twoPassLoudnorm;
     obj[QStringLiteral("loudnessStandard")] = static_cast<int>(p.loudnessStandard);
     obj[QStringLiteral("denoiseAudio")] = p.denoiseAudio;
     obj[QStringLiteral("highpassEnabled")] = p.highpassEnabled;
@@ -50,6 +51,16 @@ QJsonObject serializePreset(const TranscodePreset& p) {
     subStyle[QStringLiteral("applyBilingualSecondaryColor")] = p.subtitleStyle.applyBilingualSecondaryColor;
     obj[QStringLiteral("subtitleStyle")] = subStyle;
     obj[QStringLiteral("videoQuality")] = static_cast<int>(p.videoQuality);
+    obj[QStringLiteral("videoEncoder")] = static_cast<int>(p.videoEncoder);
+    obj[QStringLiteral("sourceAudioCodec")] = p.sourceAudioCodec;
+    obj[QStringLiteral("targetVideoWidth")] = p.targetVideoWidth;
+    obj[QStringLiteral("targetVideoHeight")] = p.targetVideoHeight;
+    obj[QStringLiteral("targetVideoFps")] = p.targetVideoFps;
+    obj[QStringLiteral("videoRotateDegrees")] = p.videoRotateDegrees;
+    obj[QStringLiteral("watermarkImagePath")] = p.watermarkImagePath;
+    obj[QStringLiteral("watermarkCorner")] = p.watermarkCorner;
+    obj[QStringLiteral("watermarkOpacity")] = p.watermarkOpacity;
+    obj[QStringLiteral("softSubPreferMkv")] = p.softSubPreferMkv;
     obj[QStringLiteral("outputDir")] = p.outputDir;
     obj[QStringLiteral("conflictStrategy")] = static_cast<int>(p.conflictStrategy);
 
@@ -76,6 +87,7 @@ QJsonObject serializePreset(const TranscodePreset& p) {
         spObj[QStringLiteral("hasAudio")] = sp.hasAudio;
         spObj[QStringLiteral("videoWidth")] = sp.videoWidth;
         spObj[QStringLiteral("videoHeight")] = sp.videoHeight;
+        spObj[QStringLiteral("videoFps")] = sp.videoFps;
         spliceArr.append(spObj);
     }
     obj[QStringLiteral("spliceSources")] = spliceArr;
@@ -98,7 +110,8 @@ QJsonObject serializePreset(const TranscodePreset& p) {
 
 TranscodePreset deserializePreset(const QJsonObject& obj) {
     TranscodePreset p;
-    p.exportMode = static_cast<ExportMode>(obj[QStringLiteral("exportMode")].toInt(0));
+    p.exportMode = static_cast<ExportMode>(
+        std::clamp(obj[QStringLiteral("exportMode")].toInt(0), 0, 11));
     p.format = static_cast<AudioOutputFormat>(obj[QStringLiteral("format")].toInt(0));
     p.audioIndex = obj[QStringLiteral("audioIndex")].toInt(0);
     if (obj.contains(QStringLiteral("bitrateKbps"))) p.bitrateKbps = obj[QStringLiteral("bitrateKbps")].toInt();
@@ -107,6 +120,7 @@ TranscodePreset deserializePreset(const QJsonObject& obj) {
     if (obj.contains(QStringLiteral("channels"))) p.channels = obj[QStringLiteral("channels")].toInt();
     p.wavBitDepth = obj[QStringLiteral("wavBitDepth")].toInt(16);
     p.normalizeLoudness = obj[QStringLiteral("normalizeLoudness")].toBool(false);
+    p.twoPassLoudnorm = obj[QStringLiteral("twoPassLoudnorm")].toBool(true);
     p.loudnessStandard = static_cast<LoudnessStandard>(
         std::clamp(obj[QStringLiteral("loudnessStandard")].toInt(0), 0, 2));
     p.denoiseAudio = obj[QStringLiteral("denoiseAudio")].toBool(false);
@@ -140,6 +154,17 @@ TranscodePreset deserializePreset(const QJsonObject& obj) {
     }
     p.videoQuality = static_cast<VideoQualityPreset>(
         std::clamp(obj[QStringLiteral("videoQuality")].toInt(1), 0, 2));
+    p.videoEncoder = static_cast<VideoEncoderBackend>(
+        std::clamp(obj[QStringLiteral("videoEncoder")].toInt(0), 0, 8));
+    p.sourceAudioCodec = obj[QStringLiteral("sourceAudioCodec")].toString();
+    p.targetVideoWidth = std::clamp(obj[QStringLiteral("targetVideoWidth")].toInt(0), 0, 7680);
+    p.targetVideoHeight = std::clamp(obj[QStringLiteral("targetVideoHeight")].toInt(0), 0, 7680);
+    p.targetVideoFps = std::clamp(obj[QStringLiteral("targetVideoFps")].toInt(0), 0, 240);
+    p.videoRotateDegrees = ((obj[QStringLiteral("videoRotateDegrees")].toInt(0) % 360) + 360) % 360;
+    p.watermarkImagePath = obj[QStringLiteral("watermarkImagePath")].toString();
+    p.watermarkCorner = std::clamp(obj[QStringLiteral("watermarkCorner")].toInt(1), 0, 3);
+    p.watermarkOpacity = std::clamp(obj[QStringLiteral("watermarkOpacity")].toDouble(0.85), 0.1, 1.0);
+    p.softSubPreferMkv = obj[QStringLiteral("softSubPreferMkv")].toBool(false);
     p.outputDir = obj[QStringLiteral("outputDir")].toString();
     p.conflictStrategy = static_cast<ConflictStrategy>(obj[QStringLiteral("conflictStrategy")].toInt(0));
 
@@ -169,6 +194,7 @@ TranscodePreset deserializePreset(const QJsonObject& obj) {
         sp.hasAudio = spObj[QStringLiteral("hasAudio")].toBool(true);
         sp.videoWidth = spObj[QStringLiteral("videoWidth")].toInt(1280);
         sp.videoHeight = spObj[QStringLiteral("videoHeight")].toInt(720);
+        sp.videoFps = spObj[QStringLiteral("videoFps")].toDouble(0.0);
         p.spliceSources.push_back(std::move(sp));
     }
 
@@ -213,11 +239,23 @@ bool QueuePersistence::saveTasks(const std::vector<ConvertTask>& tasks, const QS
         arr.append(obj);
     }
 
-    QFile file(target);
+    const QByteArray payload = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+    const QString tmpPath = target + QStringLiteral(".tmp");
+    QFile file(tmpPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
-    file.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    if (file.write(payload) != payload.size() || !file.flush()) {
+        file.close();
+        QFile::remove(tmpPath);
+        return false;
+    }
+    file.close();
+    QFile::remove(target);
+    if (!QFile::rename(tmpPath, target)) {
+        QFile::remove(tmpPath);
+        return false;
+    }
     return true;
 }
 

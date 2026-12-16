@@ -64,6 +64,11 @@ public:
     [[nodiscard]] static QString extractChatCompletionContent(const QByteArray& jsonData);
     [[nodiscard]] static std::vector<SubtitleSegment> parseAnnotatedSubtitleLines(
         const QString& llmOutput, const std::vector<SubtitleSegment>& originals);
+    [[nodiscard]] static bool isTransientHttpFailure(int httpStatusCode, QNetworkReply::NetworkError netErr);
+    [[nodiscard]] static std::vector<std::vector<SubtitleSegment>> splitSubtitleBatches(
+        const std::vector<SubtitleSegment>& segments,
+        int maxCuesPerBatch = 50,
+        int maxCharsPerBatch = 3500);
 
     [[nodiscard]] static QStringList parseOllamaTagsJson(const QByteArray& jsonData);
     [[nodiscard]] static QString buildOllamaTagsUrl(const QString& baseUrl);
@@ -106,6 +111,7 @@ private:
                          double chunkLenSec,
                          const QString& ext);
     void processNextChunk();
+    void processOpenAiChunk(const AudioChunkJob& job);
     void processQwenChunk(const AudioChunkJob& job);
     void sendQwenChunkHttpRequest(const AudioChunkJob& job);
     void processBaiduChunk(const AudioChunkJob& job);
@@ -113,6 +119,8 @@ private:
     void processTencentChunk(const AudioChunkJob& job);
     void pollTencentTask();
     void finishChunkCollection();
+    bool scheduleChunkRetryIfTransient(int httpCode, QNetworkReply::NetworkError netErr, const QString& vendorTag);
+    void processNextLlmBatch();
 
     void fetchBaiduToken(const QString& apiKey,
                          const QString& secretKey,
@@ -130,6 +138,7 @@ private:
     QPointer<QNetworkReply> m_activeReply;
     std::unique_ptr<QTemporaryDir> m_tempDir;
     QTimer m_tencentPollTimer;
+    QTimer m_retryTimer;
 
     bool m_cancelled = false;
     AiModelProfile m_activeProfile;
@@ -138,6 +147,7 @@ private:
 
     std::vector<AudioChunkJob> m_chunks;
     std::size_t m_chunkIdx = 0;
+    int m_chunkRetryCount = 0;
     std::vector<SubtitleSegment> m_collectedSegments;
     QString m_baiduAccessToken;
     QString m_decodedWavPath;
@@ -145,6 +155,15 @@ private:
 
     qint64 m_currentTencentTaskId = 0;
     int m_tencentPollAttempts = 0;
+
+    // Batched LLM post-processing state
+    std::vector<std::vector<SubtitleSegment>> m_llmBatches;
+    std::size_t m_llmBatchIdx = 0;
+    int m_llmRetryCount = 0;
+    std::vector<SubtitleSegment> m_llmAccumulated;
+    AiModelProfile m_llmProfile;
+    LlmTaskKind m_llmKind = LlmTaskKind::Proofread;
+    QString m_llmTargetLang;
 };
 
 } // namespace mm

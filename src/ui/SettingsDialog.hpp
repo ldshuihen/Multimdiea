@@ -5,6 +5,7 @@
 #include "core/WaveformCache.hpp"
 #include "core/WhisperModelDownloader.hpp"
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
@@ -27,17 +28,25 @@ public:
     ~SettingsDialog() override;
 
     [[nodiscard]] AppConfig resultConfig() const;
+    [[nodiscard]] bool hasUnsavedChanges() const;
 
 signals:
     void cacheCleared();
+    void settingsApplied(const mm::AppConfig& config);
+
+protected:
+    void reject() override;
+    void closeEvent(QCloseEvent* event) override;
 
 private slots:
+    void onApplySettings();
     void onClearCache();
     void onClearTempFiles();
     void onExportBackup();
     void onImportBackup();
     void onResetAllDefaults();
     void onShowLogs();
+    void onExportDiagnostics();
     void onProfileSelected(int row);
     void onAddCustomProfile();
     void onRemoveSelectedProfile();
@@ -55,10 +64,26 @@ private:
     void applySubtitleStyleToUi(const SubtitleBurnStyle& style);
     [[nodiscard]] SubtitleBurnStyle collectSubtitleStyleFromUi() const;
     void refreshDeliveryPreview();
+    void refreshShortcutPresetPreview();
+    void refreshNamingTemplatePreview();
+    void refreshHardwareEnvMatrix(bool probeHardware);
+    [[nodiscard]] AppConfig collectSnapshotWithActiveProfile() const;
+    void installDirtyWatchers();
+    void updateDirtyState();
+    bool confirmDiscardOrSaveBeforeClose();
 
     const WaveformCache& m_cache;
     QTabWidget* m_tabs = nullptr;
+    QLabel* m_lblSaveStatus = nullptr;
+    QPushButton* m_btnApplySave = nullptr;
+    QPushButton* m_btnSaveProfNow = nullptr;
+    QPushButton* m_btnCancelClose = nullptr;
+    AppConfig m_savedBaseline;
+    bool m_suppressDirty = false;
+    bool m_hasUnsavedChanges = false;
+    bool m_forceClosing = false;
 
+    QComboBox* m_comboUiTheme = nullptr;
     QSpinBox* m_spinConcurrency = nullptr;
     QSpinBox* m_spinSeekStepSec = nullptr;
     QDoubleSpinBox* m_spinSilenceDb = nullptr;
@@ -112,6 +137,7 @@ private:
     QComboBox* m_comboDefaultFormat = nullptr;
     QComboBox* m_comboDefaultBitrate = nullptr;
     QComboBox* m_comboDefaultVideoQuality = nullptr;
+    QComboBox* m_comboDefaultVideoEncoder = nullptr;
     QComboBox* m_comboDefaultConflict = nullptr;
     QLabel* m_lblLoudnessSpec = nullptr;
     QFontComboBox* m_comboSubFont = nullptr;
@@ -132,6 +158,27 @@ private:
     QSpinBox* m_spinSubMarginV = nullptr;
     QComboBox* m_comboSubAlignment = nullptr;
     QWidget* m_subPreviewWidget = nullptr;
+
+    // Tab 4: Shortcuts, Project Automation, Naming & Engine Environment
+    QComboBox* m_comboShortcutPreset = nullptr;
+    QLabel* m_lblShortcutSummary = nullptr;
+    QSpinBox* m_spinAutosaveMin = nullptr;
+    QCheckBox* m_checkAutoRestoreProject = nullptr;
+    QCheckBox* m_checkBeepOnQueueDone = nullptr;
+    QCheckBox* m_checkOpenFolderOnQueueDone = nullptr;
+    QLineEdit* m_editNameTemplate = nullptr;
+    QLabel* m_lblNameTemplatePreview = nullptr;
+    QComboBox* m_comboArchiveMode = nullptr;
+    QWidget* m_customArchiveDirsBox = nullptr;
+    QLineEdit* m_editDirAudio = nullptr;
+    QLineEdit* m_editDirVideoEdit = nullptr;
+    QLineEdit* m_editDirSubtitleBurn = nullptr;
+    QLineEdit* m_editDirConcat = nullptr;
+    QLineEdit* m_editDirSplice = nullptr;
+    QLineEdit* m_editCustomFfmpeg = nullptr;
+    QSpinBox* m_spinLogRetentionDays = nullptr;
+    QLabel* m_lblEnvMatrix = nullptr;
+    QPushButton* m_btnProbeHardware = nullptr;
 
     AiSpeechService m_tester;
     WhisperModelDownloader m_downloader;

@@ -1,4 +1,5 @@
 #include "AppSettings.hpp"
+#include "AppLogger.hpp"
 
 #include <QDir>
 #include <QDirIterator>
@@ -13,6 +14,18 @@
 #include <QThread>
 #include <QUrl>
 #include <algorithm>
+#include <cmath>
+
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincrypt.h>
+#endif
 
 namespace mm {
 
@@ -39,8 +52,11 @@ qint64 dirFileBytes(const QString& dirPath) {
     return total;
 }
 
-QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets) {
+QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets, bool protectWithDpapi) {
     QJsonObject obj;
+    obj[QStringLiteral("schemaVersion")] = 2;
+    obj[QStringLiteral("uiTheme")] = static_cast<int>(cfg.uiTheme);
+    obj[QStringLiteral("realtimeSpectrumEnabled")] = cfg.realtimeSpectrumEnabled;
     obj[QStringLiteral("maxConcurrency")] = cfg.maxConcurrency;
     obj[QStringLiteral("hwdecEnabled")] = cfg.hwdecEnabled;
     obj[QStringLiteral("waveformCacheLimitMb")] = cfg.waveformCacheLimitMb;
@@ -60,6 +76,7 @@ QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets) {
     obj[QStringLiteral("exportToSourceDir")] = cfg.exportToSourceDir;
     obj[QStringLiteral("defaultLoudnessStandard")] = static_cast<int>(cfg.defaultLoudnessStandard);
     obj[QStringLiteral("defaultVideoQuality")] = static_cast<int>(cfg.defaultVideoQuality);
+    obj[QStringLiteral("defaultVideoEncoder")] = static_cast<int>(cfg.defaultVideoEncoder);
 
     obj[QStringLiteral("seekStepSec")] = cfg.seekStepSec;
     obj[QStringLiteral("silenceThresholdDb")] = cfg.silenceThresholdDb;
@@ -69,6 +86,22 @@ QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets) {
     obj[QStringLiteral("aiRequestTimeoutSec")] = cfg.aiRequestTimeoutSec;
     obj[QStringLiteral("networkProxyMode")] = static_cast<int>(cfg.networkProxyMode);
     obj[QStringLiteral("customProxyUrl")] = cfg.customProxyUrl;
+
+    obj[QStringLiteral("shortcutPreset")] = static_cast<int>(cfg.shortcutPreset);
+    obj[QStringLiteral("autosaveIntervalMin")] = cfg.autosaveIntervalMin;
+    obj[QStringLiteral("autoRestoreLastProject")] = cfg.autoRestoreLastProject;
+    obj[QStringLiteral("beepOnQueueFinished")] = cfg.beepOnQueueFinished;
+    obj[QStringLiteral("openFolderOnQueueFinished")] = cfg.openFolderOnQueueFinished;
+    obj[QStringLiteral("outputNameTemplate")] = cfg.outputNameTemplate;
+    obj[QStringLiteral("organizeOutputByMediaKind")] = (cfg.outputArchiveMode == OutputArchiveMode::ByMediaKind);
+    obj[QStringLiteral("outputArchiveMode")] = static_cast<int>(cfg.outputArchiveMode);
+    obj[QStringLiteral("outputDirAudio")] = cfg.outputDirAudio;
+    obj[QStringLiteral("outputDirVideoEdit")] = cfg.outputDirVideoEdit;
+    obj[QStringLiteral("outputDirSubtitleBurn")] = cfg.outputDirSubtitleBurn;
+    obj[QStringLiteral("outputDirConcat")] = cfg.outputDirConcat;
+    obj[QStringLiteral("outputDirSplice")] = cfg.outputDirSplice;
+    obj[QStringLiteral("customFfmpegPath")] = cfg.customFfmpegPath;
+    obj[QStringLiteral("logRetentionDays")] = cfg.logRetentionDays;
 
     QJsonObject bs;
     bs[QStringLiteral("fontName")] = cfg.defaultBurnStyle.fontName;
@@ -98,8 +131,14 @@ QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets) {
         pObj[QStringLiteral("name")] = p.name;
         pObj[QStringLiteral("backend")] = static_cast<int>(p.backend);
         pObj[QStringLiteral("baseUrl")] = p.baseUrl;
-        pObj[QStringLiteral("apiKey")] = includeSecrets ? p.apiKey : QString();
-        pObj[QStringLiteral("secretKey")] = includeSecrets ? p.secretKey : QString();
+        const QString apiOut = !includeSecrets
+                                   ? QString()
+                                   : (protectWithDpapi ? AppSettings::protectSecretForLocalStorage(p.apiKey) : p.apiKey);
+        const QString secOut = !includeSecrets
+                                   ? QString()
+                                   : (protectWithDpapi ? AppSettings::protectSecretForLocalStorage(p.secretKey) : p.secretKey);
+        pObj[QStringLiteral("apiKey")] = apiOut;
+        pObj[QStringLiteral("secretKey")] = secOut;
         pObj[QStringLiteral("modelName")] = p.modelName;
         pObj[QStringLiteral("localModelPath")] = p.localModelPath;
         pObj[QStringLiteral("language")] = p.language;
@@ -115,7 +154,69 @@ QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets) {
     return obj;
 }
 
-void deserializeConfigFromJson(const QJsonObject& obj, AppConfig& cfg) {
+void deserializeConfigFromJson(const QJsonObject& obj,
+                               AppConfig& cfg,
+                               bool* outFoundLegacyPlaintextSecrets = nullptr) {
+    if (outFoundLegacyPlaintextSecrets) {
+        *outFoundLegacyPlaintextSecrets = false;
+    }
+    if (obj.contains(QStringLiteral("uiTheme"))) {
+        cfg.uiTheme = static_cast<UiTheme>(std::clamp(obj[QStringLiteral("uiTheme")].toInt(0), 0, 1));
+    }
+    if (obj.contains(QStringLiteral("realtimeSpectrumEnabled"))) {
+        cfg.realtimeSpectrumEnabled = obj[QStringLiteral("realtimeSpectrumEnabled")].toBool(true);
+    }
+    if (obj.contains(QStringLiteral("shortcutPreset"))) {
+        cfg.shortcutPreset = static_cast<ShortcutPreset>(std::clamp(obj[QStringLiteral("shortcutPreset")].toInt(0), 0, 2));
+    }
+    if (obj.contains(QStringLiteral("autosaveIntervalMin"))) {
+        cfg.autosaveIntervalMin = std::clamp(obj[QStringLiteral("autosaveIntervalMin")].toInt(3), 0, 30);
+    }
+    if (obj.contains(QStringLiteral("autoRestoreLastProject"))) {
+        cfg.autoRestoreLastProject = obj[QStringLiteral("autoRestoreLastProject")].toBool(false);
+    }
+    if (obj.contains(QStringLiteral("beepOnQueueFinished"))) {
+        cfg.beepOnQueueFinished = obj[QStringLiteral("beepOnQueueFinished")].toBool(true);
+    }
+    if (obj.contains(QStringLiteral("openFolderOnQueueFinished"))) {
+        cfg.openFolderOnQueueFinished = obj[QStringLiteral("openFolderOnQueueFinished")].toBool(false);
+    }
+    if (obj.contains(QStringLiteral("outputNameTemplate"))) {
+        const QString tpl = obj[QStringLiteral("outputNameTemplate")].toString().trimmed();
+        cfg.outputNameTemplate = tpl.isEmpty() ? QStringLiteral("{name}") : tpl;
+    }
+    if (obj.contains(QStringLiteral("organizeOutputByMediaKind"))) {
+        cfg.organizeOutputByMediaKind = obj[QStringLiteral("organizeOutputByMediaKind")].toBool(false);
+        if (cfg.organizeOutputByMediaKind && !obj.contains(QStringLiteral("outputArchiveMode"))) {
+            cfg.outputArchiveMode = OutputArchiveMode::ByMediaKind;
+        }
+    }
+    if (obj.contains(QStringLiteral("outputArchiveMode"))) {
+        cfg.outputArchiveMode = static_cast<OutputArchiveMode>(
+            std::clamp(obj[QStringLiteral("outputArchiveMode")].toInt(0), 0, 3));
+        cfg.organizeOutputByMediaKind = (cfg.outputArchiveMode == OutputArchiveMode::ByMediaKind);
+    }
+    if (obj.contains(QStringLiteral("outputDirAudio"))) {
+        cfg.outputDirAudio = obj[QStringLiteral("outputDirAudio")].toString().trimmed();
+    }
+    if (obj.contains(QStringLiteral("outputDirVideoEdit"))) {
+        cfg.outputDirVideoEdit = obj[QStringLiteral("outputDirVideoEdit")].toString().trimmed();
+    }
+    if (obj.contains(QStringLiteral("outputDirSubtitleBurn"))) {
+        cfg.outputDirSubtitleBurn = obj[QStringLiteral("outputDirSubtitleBurn")].toString().trimmed();
+    }
+    if (obj.contains(QStringLiteral("outputDirConcat"))) {
+        cfg.outputDirConcat = obj[QStringLiteral("outputDirConcat")].toString().trimmed();
+    }
+    if (obj.contains(QStringLiteral("outputDirSplice"))) {
+        cfg.outputDirSplice = obj[QStringLiteral("outputDirSplice")].toString().trimmed();
+    }
+    if (obj.contains(QStringLiteral("customFfmpegPath"))) {
+        cfg.customFfmpegPath = obj[QStringLiteral("customFfmpegPath")].toString().trimmed();
+    }
+    if (obj.contains(QStringLiteral("logRetentionDays"))) {
+        cfg.logRetentionDays = std::clamp(obj[QStringLiteral("logRetentionDays")].toInt(14), 1, 90);
+    }
     if (obj.contains(QStringLiteral("maxConcurrency"))) {
         cfg.maxConcurrency = std::clamp(obj[QStringLiteral("maxConcurrency")].toInt(2), 1, 4);
     }
@@ -178,6 +279,10 @@ void deserializeConfigFromJson(const QJsonObject& obj, AppConfig& cfg) {
         const int v = std::clamp(obj[QStringLiteral("defaultVideoQuality")].toInt(1), 0, 2);
         cfg.defaultVideoQuality = static_cast<VideoQualityPreset>(v);
     }
+    if (obj.contains(QStringLiteral("defaultVideoEncoder"))) {
+        const int v = std::clamp(obj[QStringLiteral("defaultVideoEncoder")].toInt(0), 0, 8);
+        cfg.defaultVideoEncoder = static_cast<VideoEncoderBackend>(v);
+    }
     if (obj.contains(QStringLiteral("seekStepSec"))) {
         cfg.seekStepSec = std::clamp(obj[QStringLiteral("seekStepSec")].toInt(5), 1, 30);
     }
@@ -239,8 +344,16 @@ void deserializeConfigFromJson(const QJsonObject& obj, AppConfig& cfg) {
             p.name = pObj[QStringLiteral("name")].toString();
             p.backend = static_cast<AiBackendKind>(pObj[QStringLiteral("backend")].toInt(0));
             p.baseUrl = pObj[QStringLiteral("baseUrl")].toString();
-            p.apiKey = pObj[QStringLiteral("apiKey")].toString();
-            p.secretKey = pObj[QStringLiteral("secretKey")].toString();
+            const QString rawApi = pObj[QStringLiteral("apiKey")].toString();
+            const QString rawSec = pObj[QStringLiteral("secretKey")].toString();
+            if (outFoundLegacyPlaintextSecrets) {
+                if ((!rawApi.trimmed().isEmpty() && !rawApi.startsWith(QStringLiteral("dpapi:v1:"))) ||
+                    (!rawSec.trimmed().isEmpty() && !rawSec.startsWith(QStringLiteral("dpapi:v1:")))) {
+                    *outFoundLegacyPlaintextSecrets = true;
+                }
+            }
+            p.apiKey = AppSettings::unprotectSecretFromLocalStorage(rawApi);
+            p.secretKey = AppSettings::unprotectSecretFromLocalStorage(rawSec);
             p.modelName = pObj[QStringLiteral("modelName")].toString();
             p.localModelPath = pObj[QStringLiteral("localModelPath")].toString();
             p.language = pObj[QStringLiteral("language")].toString(QStringLiteral("auto"));
@@ -444,6 +557,11 @@ AppSettings::AppSettings() {
     const int cores = QThread::idealThreadCount();
     m_config.maxConcurrency = std::clamp(cores > 0 ? cores / 2 : 2, 1, 4);
     m_config.defaultOutputDir = defaultMusicOutDir();
+    if (m_config.organizeOutputByMediaKind && m_config.outputArchiveMode == OutputArchiveMode::Flat) {
+        m_config.outputArchiveMode = OutputArchiveMode::ByMediaKind;
+    } else {
+        m_config.organizeOutputByMediaKind = (m_config.outputArchiveMode == OutputArchiveMode::ByMediaKind);
+    }
     ensureDefaultProfiles();
 }
 
@@ -525,9 +643,18 @@ void AppSettings::initialize(const QString& configPath) {
     } else {
         m_configPath = QDir(dataDirectory()).filePath(QStringLiteral("settings.json"));
     }
-    load();
+    bool hadPlaintextSecrets = false;
+    (void)load(&hadPlaintextSecrets);
+    if (m_config.organizeOutputByMediaKind && m_config.outputArchiveMode == OutputArchiveMode::Flat) {
+        m_config.outputArchiveMode = OutputArchiveMode::ByMediaKind;
+    } else {
+        m_config.organizeOutputByMediaKind = (m_config.outputArchiveMode == OutputArchiveMode::ByMediaKind);
+    }
     ensureDefaultProfiles();
     if (configPath.isEmpty() && !QStandardPaths::isTestModeEnabled()) {
+        if (hadPlaintextSecrets) {
+            save();
+        }
         applyLocalEnvironmentSecrets(m_config);
     }
     applyNetworkProxy();
@@ -541,6 +668,16 @@ void AppSettings::updateConfig(const AppConfig& cfg) {
     m_config.silenceThresholdDb = std::clamp(m_config.silenceThresholdDb, -70.0, -10.0);
     m_config.silenceMinDurationSec = std::clamp(m_config.silenceMinDurationSec, 0.2, 5.0);
     m_config.aiRequestTimeoutSec = std::clamp(m_config.aiRequestTimeoutSec, 30, 600);
+    m_config.autosaveIntervalMin = std::clamp(m_config.autosaveIntervalMin, 0, 30);
+    m_config.logRetentionDays = std::clamp(m_config.logRetentionDays, 1, 90);
+    if (m_config.outputNameTemplate.trimmed().isEmpty()) {
+        m_config.outputNameTemplate = QStringLiteral("{name}");
+    }
+    if (m_config.organizeOutputByMediaKind && m_config.outputArchiveMode == OutputArchiveMode::Flat) {
+        m_config.outputArchiveMode = OutputArchiveMode::ByMediaKind;
+    } else {
+        m_config.organizeOutputByMediaKind = (m_config.outputArchiveMode == OutputArchiveMode::ByMediaKind);
+    }
     ensureDefaultProfiles();
     for (const auto& p : m_config.aiProfiles) {
         if (p.backend == AiBackendKind::LocalWhisperCpp && !p.localModelPath.isEmpty()) {
@@ -558,6 +695,11 @@ void AppSettings::resetToDefaults() {
     fresh.maxConcurrency = std::clamp(cores > 0 ? cores / 2 : 2, 1, 4);
     fresh.defaultOutputDir = defaultMusicOutDir();
     m_config = std::move(fresh);
+    if (m_config.organizeOutputByMediaKind && m_config.outputArchiveMode == OutputArchiveMode::Flat) {
+        m_config.outputArchiveMode = OutputArchiveMode::ByMediaKind;
+    } else {
+        m_config.organizeOutputByMediaKind = (m_config.outputArchiveMode == OutputArchiveMode::ByMediaKind);
+    }
     ensureDefaultProfiles();
     applyNetworkProxy();
     save();
@@ -572,7 +714,7 @@ bool AppSettings::exportConfigJson(const QString& filePath, bool includeSecrets)
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
-    f.write(QJsonDocument(serializeConfigToJson(m_config, includeSecrets)).toJson(QJsonDocument::Indented));
+    f.write(QJsonDocument(serializeConfigToJson(m_config, includeSecrets, false)).toJson(QJsonDocument::Indented));
     return true;
 }
 
@@ -659,16 +801,17 @@ void AppSettings::clearRecentFiles() {
     save();
 }
 
-void AppSettings::load() {
+bool AppSettings::load(bool* outFoundLegacyPlaintextSecrets) {
     QFile file(m_configPath);
     if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
-        return;
+        return false;
     }
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
     if (!doc.isObject()) {
-        return;
+        return false;
     }
-    deserializeConfigFromJson(doc.object(), m_config);
+    deserializeConfigFromJson(doc.object(), m_config, outFoundLegacyPlaintextSecrets);
+    return true;
 }
 
 void AppSettings::save() const {
@@ -676,10 +819,141 @@ void AppSettings::save() const {
         return;
     }
     QDir().mkpath(QFileInfo(m_configPath).absolutePath());
-    QFile file(m_configPath);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        file.write(QJsonDocument(serializeConfigToJson(m_config, true)).toJson(QJsonDocument::Indented));
+    const QByteArray payload = QJsonDocument(serializeConfigToJson(m_config, true, true)).toJson(QJsonDocument::Indented);
+    const QString tmpPath = m_configPath + QStringLiteral(".tmp");
+    QFile file(tmpPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return;
     }
+    if (file.write(payload) != payload.size() || !file.flush()) {
+        file.close();
+        QFile::remove(tmpPath);
+        return;
+    }
+    file.close();
+    QFile::remove(m_configPath);
+    if (!QFile::rename(tmpPath, m_configPath)) {
+        QFile::remove(tmpPath);
+    }
+}
+
+QString AppSettings::protectSecretForLocalStorage(const QString& plainText) {
+    const QString trimmed = plainText.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    if (trimmed.startsWith(QStringLiteral("dpapi:v1:"))) {
+        return trimmed;
+    }
+#ifdef Q_OS_WIN
+    const QByteArray utf8 = trimmed.toUtf8();
+    DATA_BLOB inBlob{};
+    inBlob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(utf8.constData()));
+    inBlob.cbData = static_cast<DWORD>(utf8.size());
+    DATA_BLOB outBlob{};
+    if (CryptProtectData(&inBlob, L"MultimediaWorkbenchAiKey", nullptr, nullptr, nullptr,
+                         CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+        const QByteArray encBytes(reinterpret_cast<const char*>(outBlob.pbData),
+                                  static_cast<int>(outBlob.cbData));
+        LocalFree(outBlob.pbData);
+        return QStringLiteral("dpapi:v1:") + QString::fromLatin1(encBytes.toBase64());
+    }
+    MM_LOG_WARN("Security", QStringLiteral("CryptProtectData failed (err=%1), storing fallback").arg(GetLastError()));
+#endif
+    return trimmed;
+}
+
+QString AppSettings::unprotectSecretFromLocalStorage(const QString& storedText) {
+    const QString trimmed = storedText.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    if (!trimmed.startsWith(QStringLiteral("dpapi:v1:"))) {
+        return trimmed;
+    }
+#ifdef Q_OS_WIN
+    const QByteArray raw = QByteArray::fromBase64(trimmed.mid(9).toLatin1());
+    DATA_BLOB inBlob{};
+    inBlob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(raw.constData()));
+    inBlob.cbData = static_cast<DWORD>(raw.size());
+    DATA_BLOB outBlob{};
+    if (CryptUnprotectData(&inBlob, nullptr, nullptr, nullptr, nullptr,
+                           CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+        const QString plain = QString::fromUtf8(reinterpret_cast<const char*>(outBlob.pbData),
+                                                static_cast<int>(outBlob.cbData));
+        SecureZeroMemory(outBlob.pbData, outBlob.cbData);
+        LocalFree(outBlob.pbData);
+        return plain;
+    }
+    MM_LOG_WARN("Security", QStringLiteral("CryptUnprotectData failed (err=%1)").arg(GetLastError()));
+    return {};
+#else
+    return {};
+#endif
+}
+
+bool AppSettings::areSettingFieldsEqual(const AppConfig& a, const AppConfig& b) {
+    auto sameDouble = [](double x, double y) { return std::abs(x - y) < 1e-5; };
+    auto sameStyle = [&sameDouble](const SubtitleBurnStyle& s1, const SubtitleBurnStyle& s2) {
+        return s1.fontName == s2.fontName &&
+               s1.fontSize == s2.fontSize &&
+               s1.primaryColorHex == s2.primaryColorHex &&
+               s1.secondaryColorHex == s2.secondaryColorHex &&
+               s1.outlineColorHex == s2.outlineColorHex &&
+               s1.backgroundEnabled == s2.backgroundEnabled &&
+               s1.backgroundColorHex == s2.backgroundColorHex &&
+               s1.backgroundOpacityPct == s2.backgroundOpacityPct &&
+               sameDouble(s1.outlineWidth, s2.outlineWidth) &&
+               sameDouble(s1.shadowDepth, s2.shadowDepth) &&
+               s1.marginV == s2.marginV &&
+               s1.alignment == s2.alignment &&
+               s1.applyBilingualSecondaryColor == s2.applyBilingualSecondaryColor;
+    };
+
+    return a.maxConcurrency == b.maxConcurrency &&
+           a.hwdecEnabled == b.hwdecEnabled &&
+           a.waveformCacheLimitMb == b.waveformCacheLimitMb &&
+           a.stereoWaveformEnabled == b.stereoWaveformEnabled &&
+           a.zeroCrossingSnap == b.zeroCrossingSnap &&
+           a.autoAddExportedToLibrary == b.autoAddExportedToLibrary &&
+           a.autoSelectSingleExportedInLibrary == b.autoSelectSingleExportedInLibrary &&
+           a.defaultOutputDir == b.defaultOutputDir &&
+           a.whisperModelPath == b.whisperModelPath &&
+           a.whisperLanguage == b.whisperLanguage &&
+           a.aiProfiles == b.aiProfiles &&
+           a.activeAsrProfileId == b.activeAsrProfileId &&
+           a.activeLlmProfileId == b.activeLlmProfileId &&
+           a.defaultAudioFormat == b.defaultAudioFormat &&
+           a.defaultAudioBitrateKbps == b.defaultAudioBitrateKbps &&
+           a.defaultConflictStrategy == b.defaultConflictStrategy &&
+           a.exportToSourceDir == b.exportToSourceDir &&
+           a.defaultLoudnessStandard == b.defaultLoudnessStandard &&
+           a.defaultVideoQuality == b.defaultVideoQuality &&
+           a.defaultVideoEncoder == b.defaultVideoEncoder &&
+           a.uiTheme == b.uiTheme &&
+           a.realtimeSpectrumEnabled == b.realtimeSpectrumEnabled &&
+           sameStyle(a.defaultBurnStyle, b.defaultBurnStyle) &&
+           a.seekStepSec == b.seekStepSec &&
+           sameDouble(a.silenceThresholdDb, b.silenceThresholdDb) &&
+           sameDouble(a.silenceMinDurationSec, b.silenceMinDurationSec) &&
+           a.autoApplySubtitlesToVideo == b.autoApplySubtitlesToVideo &&
+           a.aiRequestTimeoutSec == b.aiRequestTimeoutSec &&
+           a.networkProxyMode == b.networkProxyMode &&
+           a.customProxyUrl == b.customProxyUrl &&
+           a.shortcutPreset == b.shortcutPreset &&
+           a.autosaveIntervalMin == b.autosaveIntervalMin &&
+           a.autoRestoreLastProject == b.autoRestoreLastProject &&
+           a.beepOnQueueFinished == b.beepOnQueueFinished &&
+           a.openFolderOnQueueFinished == b.openFolderOnQueueFinished &&
+           a.outputNameTemplate == b.outputNameTemplate &&
+           a.outputArchiveMode == b.outputArchiveMode &&
+           a.outputDirAudio == b.outputDirAudio &&
+           a.outputDirVideoEdit == b.outputDirVideoEdit &&
+           a.outputDirSubtitleBurn == b.outputDirSubtitleBurn &&
+           a.outputDirConcat == b.outputDirConcat &&
+           a.outputDirSplice == b.outputDirSplice &&
+           a.customFfmpegPath == b.customFfmpegPath &&
+           a.logRetentionDays == b.logRetentionDays;
 }
 
 } // namespace mm

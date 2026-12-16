@@ -25,7 +25,10 @@ public:
     void setTimeProvider(std::function<double()> timeFn);
     void setPlaying(bool playing);
     void setHasAudio(bool hasAudio);
+    void setAnalysisEnabled(bool enabled);
+    [[nodiscard]] bool isAnalysisEnabled() const { return m_analysisEnabled; }
     void setMode(VisualizerMode mode);
+    void refreshTheme();
     [[nodiscard]] VisualizerMode mode() const { return m_mode; }
 
 protected:
@@ -48,6 +51,7 @@ private:
     VisualizerMode m_mode = VisualizerMode::SpectrumBars;
     bool m_playing = false;
     bool m_hasAudio = false;
+    bool m_analysisEnabled = true;
 
     dsp::SimpleFFT m_fft{kFftSize};
     std::vector<float> m_pcmSlice;

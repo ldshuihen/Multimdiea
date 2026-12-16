@@ -35,6 +35,10 @@ signals:
     void applyAndPrepareBurnIn(const std::vector<mm::SubtitleSegment>& segments);
     void subtitleStyleChanged(const mm::SubtitleBurnStyle& style);
 
+protected:
+    void closeEvent(QCloseEvent* event) override;
+    void reject() override;
+
 private slots:
     void onStartOrCancel();
     void onImportSubtitleFile();
@@ -42,10 +46,29 @@ private slots:
     void onRunLlmTask(int taskKindInt);
     void onApplyToWorkbench();
     void onBatchExportFormats();
+    void onAddSubtitleRow();
+    void onDeleteSelectedRows();
+    void onShiftAllTimestamps();
+    void onMergeSelectedRows();
+    void onSplitLongLine();
+    void onFindNext();
+    void onReplaceAll();
 
 private:
+    bool confirmCloseWithUnsavedTable();
     void refreshModelCombos();
     void populateTable(const std::vector<SubtitleSegment>& segs);
+    void updateRowCharacterHint(int row);
+    void applyStylePreset(int fontSize,
+                          int alignment,
+                          int marginV,
+                          double outlineWidth,
+                          const QString& primaryHex,
+                          const QString& outlineHex,
+                          bool bgEnabled,
+                          const QString& bgHex,
+                          int bgOpacityPct,
+                          const QString& presetLabel);
     void setActionButtonsEnabled(bool hasRows, bool busy);
     void exportSubtitleFormat(SubtitleExportFormat fmt);
     void emitStyleChanged();
@@ -55,6 +78,9 @@ private:
     int m_audioIndex = 0;
     SubtitleBurnStyle m_subStyle;
     bool m_updatingStyleUi = false;
+    bool m_updatingTable = false;
+    bool m_tableDirty = false;
+    bool m_forceClosing = false;
     AiSpeechService m_aiService;
     bool m_runningAsr = false;
     bool m_runningLlm = false;
@@ -67,6 +93,16 @@ private:
     QProgressBar* m_progressBar = nullptr;
     QLabel* m_lblStatus = nullptr;
     QTableWidget* m_table = nullptr;
+    QPushButton* m_btnAddRow = nullptr;
+    QPushButton* m_btnDelRow = nullptr;
+    QPushButton* m_btnMergeRows = nullptr;
+    QPushButton* m_btnSplitLine = nullptr;
+    QPushButton* m_btnShiftTime = nullptr;
+    QLineEdit* m_editFind = nullptr;
+    QLineEdit* m_editReplace = nullptr;
+    QPushButton* m_btnFindNext = nullptr;
+    QPushButton* m_btnReplaceAll = nullptr;
+    int m_lastSearchRow = -1;
 
     QComboBox* m_comboLlmProfile = nullptr;
     QComboBox* m_comboTargetLang = nullptr;

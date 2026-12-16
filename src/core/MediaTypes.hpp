@@ -46,6 +46,25 @@ struct VideoTrackInfo {
     int64_t bitrateBps = 0;
 };
 
+struct SubtitleTrackInfo {
+    int streamIndex = -1;
+    int subtitleIndex = 0;
+    QString codecName;
+    QString language;
+    QString title;
+
+    [[nodiscard]] QString displayLabel() const {
+        QString s = QStringLiteral("#%1 %2").arg(subtitleIndex + 1).arg(codecName.toUpper());
+        if (!language.isEmpty() && language != QStringLiteral("und")) {
+            s += QStringLiteral(" [%1]").arg(language);
+        }
+        if (!title.isEmpty()) {
+            s += QStringLiteral(" - %1").arg(title);
+        }
+        return s;
+    }
+};
+
 struct MediaMetadata {
     QString title;
     QString artist;
@@ -65,6 +84,7 @@ struct MediaAsset {
     bool hasAudio = false;
     std::optional<VideoTrackInfo> videoTrack;
     std::vector<AudioTrackInfo> audioTracks;
+    std::vector<SubtitleTrackInfo> subtitleTracks;
     MediaMetadata metadata;
 };
 
@@ -143,6 +163,7 @@ struct AiModelProfile {
                backend == AiBackendKind::ByteDanceSpeechFlash ||
                backend == AiBackendKind::TencentCloudAsr;
     }
+    [[nodiscard]] bool operator==(const AiModelProfile&) const = default;
 };
 
 enum class AudioOutputFormat { MP3, WAV, AAC, FLAC, OGG, OPUS };
@@ -156,7 +177,10 @@ enum class ExportMode {
     ConcatKeepAudio,
     ConcatKeepVideo,
     SpliceFilesAudio,
-    SpliceFilesVideo
+    SpliceFilesVideo,
+    VideoTranscodeTransform,
+    VideoSoftSubtitles,
+    VideoToGif
 };
 
 struct SpliceSourceItem {
@@ -168,6 +192,7 @@ struct SpliceSourceItem {
     bool hasAudio = true;
     int videoWidth = 1280;
     int videoHeight = 720;
+    double videoFps = 0.0;
 };
 enum class MuxAudioMode { ReplaceOriginal, MixWithOriginal };
 
@@ -182,6 +207,74 @@ enum class VideoQualityPreset {
     Balanced,
     HighQuality
 };
+
+enum class UiTheme {
+    DarkObsidian,
+    LightStudio
+};
+
+enum class ShortcutPreset {
+    DefaultWorkbench,
+    CapCutStyle,
+    PremiereStyle
+};
+
+enum class OutputArchiveMode {
+    Flat,
+    ByMediaKind,
+    ByExportType,
+    CustomPerExportType
+};
+
+enum class VideoEncoderBackend {
+    Auto,
+    SoftwareX264,
+    NvencH264,
+    QsvH264,
+    AmfH264,
+    SoftwareX265,
+    NvencHevc,
+    QsvHevc,
+    AmfHevc
+};
+
+[[nodiscard]] inline bool isHevcVideoEncoder(VideoEncoderBackend enc) {
+    return enc == VideoEncoderBackend::SoftwareX265 ||
+           enc == VideoEncoderBackend::NvencHevc ||
+           enc == VideoEncoderBackend::QsvHevc ||
+           enc == VideoEncoderBackend::AmfHevc;
+}
+
+[[nodiscard]] inline QString videoEncoderDisplayName(VideoEncoderBackend enc) {
+    switch (enc) {
+    case VideoEncoderBackend::Auto:         return QStringLiteral("自动选择 (优先 GPU 硬件加速 -> libx264)");
+    case VideoEncoderBackend::SoftwareX264: return QStringLiteral("CPU 软编码 H.264 (libx264 最稳兼容)");
+    case VideoEncoderBackend::NvencH264:    return QStringLiteral("NVIDIA GPU H.264 (h264_nvenc)");
+    case VideoEncoderBackend::QsvH264:      return QStringLiteral("Intel 核显 H.264 (h264_qsv)");
+    case VideoEncoderBackend::AmfH264:      return QStringLiteral("AMD GPU H.264 (h264_amf)");
+    case VideoEncoderBackend::SoftwareX265: return QStringLiteral("CPU 软编码 H.265/HEVC (libx265 高压缩)");
+    case VideoEncoderBackend::NvencHevc:    return QStringLiteral("NVIDIA GPU H.265 (hevc_nvenc)");
+    case VideoEncoderBackend::QsvHevc:      return QStringLiteral("Intel 核显 H.265 (hevc_qsv)");
+    case VideoEncoderBackend::AmfHevc:      return QStringLiteral("AMD GPU H.265 (hevc_amf)");
+    }
+    return QStringLiteral("自动选择");
+}
+
+[[nodiscard]] inline QString videoEncoderCodecName(VideoEncoderBackend enc) {
+    switch (enc) {
+    case VideoEncoderBackend::NvencH264:    return QStringLiteral("h264_nvenc");
+    case VideoEncoderBackend::QsvH264:      return QStringLiteral("h264_qsv");
+    case VideoEncoderBackend::AmfH264:      return QStringLiteral("h264_amf");
+    case VideoEncoderBackend::SoftwareX265: return QStringLiteral("libx265");
+    case VideoEncoderBackend::NvencHevc:    return QStringLiteral("hevc_nvenc");
+    case VideoEncoderBackend::QsvHevc:      return QStringLiteral("hevc_qsv");
+    case VideoEncoderBackend::AmfHevc:      return QStringLiteral("hevc_amf");
+    case VideoEncoderBackend::Auto:
+    case VideoEncoderBackend::SoftwareX264:
+    default:
+        return QStringLiteral("libx264");
+    }
+}
 
 enum class NetworkProxyMode {
     System,
@@ -203,6 +296,7 @@ struct SubtitleBurnStyle {
     int marginV = 28;
     int alignment = 2;
     bool applyBilingualSecondaryColor = true;
+    [[nodiscard]] bool operator==(const SubtitleBurnStyle&) const = default;
 };
 
 [[nodiscard]] inline int clampSubtitleAlignment(int alignment) {
@@ -235,6 +329,7 @@ struct TranscodePreset {
 
     // Audio DSP / filters
     bool normalizeLoudness = false;
+    bool twoPassLoudnorm = true;
     LoudnessStandard loudnessStandard = LoudnessStandard::PodcastOrWebMinus16;
     bool denoiseAudio = false;
     bool highpassEnabled = false;
@@ -252,9 +347,21 @@ struct TranscodePreset {
     QString subtitleFilePath;
     SubtitleBurnStyle subtitleStyle;
     VideoQualityPreset videoQuality = VideoQualityPreset::Balanced;
+    VideoEncoderBackend videoEncoder = VideoEncoderBackend::Auto;
+    QString sourceAudioCodec;
     std::vector<SegmentMarker> keepSegments;
     double segmentCrossfadeSec = 0.0;
     std::vector<SpliceSourceItem> spliceSources;
+
+    // Video resolution / FPS / rotation / watermark / GIF / soft-sub options
+    int targetVideoWidth = 0;
+    int targetVideoHeight = 0;
+    int targetVideoFps = 0;
+    int videoRotateDegrees = 0; // 0, 90, 180, 270 clockwise
+    QString watermarkImagePath;
+    int watermarkCorner = 1;    // 0=TopLeft, 1=TopRight, 2=BottomLeft, 3=BottomRight
+    double watermarkOpacity = 0.85;
+    bool softSubPreferMkv = false;
 
     // Output metadata & tags
     MediaMetadata metadata;
@@ -308,18 +415,30 @@ struct ConvertTask {
 
 [[nodiscard]] inline QString exportModeDisplayName(ExportMode mode) {
     switch (mode) {
-    case ExportMode::AudioOnly:          return QStringLiteral("视频转音频 / 音频转换");
-    case ExportMode::VideoTrimCopy:      return QStringLiteral("视频无损区间快剪");
-    case ExportMode::VideoMute:          return QStringLiteral("视频去原声 (静音导出)");
-    case ExportMode::VideoMuxAudio:      return QStringLiteral("音视频配音替换 / 混音合成");
-    case ExportMode::VideoBurnSubtitles: return QStringLiteral("视频硬字幕烧录 (SRT/VTT)");
-    case ExportMode::ConcatKeepAudio:    return QStringLiteral("去静音 / 剪辑拼合 (导出音频)");
-    case ExportMode::ConcatKeepVideo:    return QStringLiteral("去静音 / 剪辑拼合 (导出视频)");
-    case ExportMode::SpliceFilesAudio:   return QStringLiteral("多文件音频拼接导出");
-    case ExportMode::SpliceFilesVideo:   return QStringLiteral("多文件视频拼接导出");
+    case ExportMode::AudioOnly:               return QStringLiteral("🎵 视频转音频 / 音频格式转换");
+    case ExportMode::VideoTrimCopy:           return QStringLiteral("✂ 视频无损区间快剪 (秒级)");
+    case ExportMode::VideoMute:               return QStringLiteral("🔇 视频去原声 (无损静音导出)");
+    case ExportMode::VideoMuxAudio:           return QStringLiteral("🎙 音视频配音替换 / 双轨混音");
+    case ExportMode::VideoBurnSubtitles:      return QStringLiteral("📝 视频硬字幕烧录 (画面内嵌)");
+    case ExportMode::VideoSoftSubtitles:      return QStringLiteral("💬 视频软字幕无损封装 (秒级可开关)");
+    case ExportMode::VideoTranscodeTransform: return QStringLiteral("🎬 视频压制 (分辨率 / 帧率 / 旋转 / 水印)");
+    case ExportMode::VideoToGif:              return QStringLiteral("🎞 视频选区转高清 GIF 动图");
+    case ExportMode::ConcatKeepAudio:         return QStringLiteral("🔗 去静音 / 时间轴拼合 (导出音频)");
+    case ExportMode::ConcatKeepVideo:         return QStringLiteral("🔗 去静音 / 时间轴拼合 (导出视频)");
+    case ExportMode::SpliceFilesAudio:        return QStringLiteral("📚 多文件顺序拼接 (导出音频)");
+    case ExportMode::SpliceFilesVideo:        return QStringLiteral("📚 多文件顺序拼接 (导出视频)");
     }
     return QStringLiteral("视频转音频");
 }
+
+struct LoudnessReport {
+    bool success = false;
+    double integratedLufs = 0.0;
+    double truePeakDbtp = 0.0;
+    double loudnessRangeLu = 0.0;
+    double thresholdLufs = 0.0;
+    QString errorMessage;
+};
 
 [[nodiscard]] inline QString aiBackendDisplayName(AiBackendKind kind) {
     switch (kind) {
@@ -472,7 +591,8 @@ struct SubtitleAssRenderParams {
  */
 [[nodiscard]] inline QStringList buildAudioDspFilters(const TranscodePreset& preset,
                                                         double expectedDurationSec,
-                                                        bool includeExportOnlyFilters) {
+                                                        bool includeExportOnlyFilters,
+                                                        const QString& loudnormOverride = {}) {
     QStringList filters;
     if (preset.highpassEnabled) {
         filters << QStringLiteral("highpass=f=80");
@@ -508,8 +628,8 @@ struct SubtitleAssRenderParams {
                 filters << QStringLiteral("atempo=%1").arg(rem, 0, 'f', 3);
             }
         }
-        if (preset.normalizeLoudness) {
-            filters << loudnormFilterSpec(preset.loudnessStandard);
+        if (preset.normalizeLoudness && loudnormOverride != QStringLiteral("SKIP")) {
+            filters << (loudnormOverride.isEmpty() ? loudnormFilterSpec(preset.loudnessStandard) : loudnormOverride);
         }
         if (preset.fadeInSec >= 0.05) {
             filters << QStringLiteral("afade=t=in:st=0:d=%1").arg(preset.fadeInSec, 0, 'f', 3);

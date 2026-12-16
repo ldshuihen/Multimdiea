@@ -14,6 +14,7 @@ public:
 
     void initialize(const QString& logDir = {});
     void log(LogLevel level, const QString& category, const QString& message);
+    [[nodiscard]] static QString redactSensitiveText(const QString& text);
     [[nodiscard]] QString logFilePath() const;
     [[nodiscard]] QString readRecentLogs(int maxLines = 400) const;
     void clearLogs();

@@ -1,6 +1,9 @@
 #include "WaveformExtractor.hpp"
 #include "FFmpegRAII.hpp"
 
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QPointer>
 #include <QThreadPool>
 #include <algorithm>
 #include <cmath>
@@ -37,14 +40,37 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
     m_cancelFlag = std::make_shared<std::atomic_bool>(false);
     auto cancelFlag = m_cancelFlag;
     const WaveformCache cache = m_cache;
+    QPointer<WaveformExtractor> self(this);
 
-    QThreadPool::globalInstance()->start([this, asset, audioIndex, cancelFlag, cache]() {
-        if (cancelFlag->load(std::memory_order_relaxed)) {
+    auto emitCacheHitSafe = [self](const QString& assetId, int audioIdx, int channels,
+                                   const std::vector<PeakSample>& samples) {
+        if (!self || !QCoreApplication::instance()) return;
+        QMetaObject::invokeMethod(self, [self, assetId, audioIdx, channels, samples]() {
+            if (self) emit self->cacheHit(assetId, audioIdx, channels, samples);
+        }, Qt::QueuedConnection);
+    };
+    auto emitChunkReadySafe = [self](const QString& assetId, int audioIdx, int channels,
+                                     int offset, const std::vector<PeakSample>& chunk) {
+        if (!self || !QCoreApplication::instance()) return;
+        QMetaObject::invokeMethod(self, [self, assetId, audioIdx, channels, offset, chunk]() {
+            if (self) emit self->chunkReady(assetId, audioIdx, channels, offset, chunk);
+        }, Qt::QueuedConnection);
+    };
+    auto emitFinishedSafe = [self](const QString& assetId, int audioIdx, bool ok, const QString& err) {
+        if (!self || !QCoreApplication::instance()) return;
+        QMetaObject::invokeMethod(self, [self, assetId, audioIdx, ok, err]() {
+            if (self) emit self->finished(assetId, audioIdx, ok, err);
+        }, Qt::QueuedConnection);
+    };
+
+    QThreadPool::globalInstance()->start([self, emitCacheHitSafe, emitChunkReadySafe, emitFinishedSafe,
+                                          asset, audioIndex, cancelFlag, cache]() {
+        if (cancelFlag->load(std::memory_order_relaxed) || !self) {
             return;
         }
 
         if (!asset.hasAudio || audioIndex < 0 || audioIndex >= static_cast<int>(asset.audioTracks.size())) {
-            emit finished(asset.id, audioIndex, false, QStringLiteral("指定音轨不存在"));
+            emitFinishedSafe(asset.id, audioIndex, false, QStringLiteral("指定音轨不存在"));
             return;
         }
 
@@ -53,9 +79,9 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
 
         // 1. Check disk cache first
         if (const auto cached = cache.load(asset, audioIndex); cached.has_value()) {
-            if (!cancelFlag->load(std::memory_order_relaxed)) {
-                emit cacheHit(asset.id, audioIndex, cached->channels, cached->samples);
-                emit finished(asset.id, audioIndex, true, QString());
+            if (!cancelFlag->load(std::memory_order_relaxed) && self) {
+                emitCacheHitSafe(asset.id, audioIndex, cached->channels, cached->samples);
+                emitFinishedSafe(asset.id, audioIndex, true, QString());
             }
             return;
         }
@@ -65,20 +91,20 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
         const QByteArray utf8Path = asset.filePath.toUtf8();
         int err = avformat_open_input(&rawFmt, utf8Path.constData(), nullptr, nullptr);
         if (err < 0) {
-            emit finished(asset.id, audioIndex, false, raii::ffErrorString(err));
+            emitFinishedSafe(asset.id, audioIndex, false, raii::ffErrorString(err));
             return;
         }
         raii::FormatCtxPtr fmtCtx(rawFmt);
 
         err = avformat_find_stream_info(fmtCtx.get(), nullptr);
         if (err < 0) {
-            emit finished(asset.id, audioIndex, false, raii::ffErrorString(err));
+            emitFinishedSafe(asset.id, audioIndex, false, raii::ffErrorString(err));
             return;
         }
 
         const int targetStreamIdx = asset.audioTracks[static_cast<std::size_t>(audioIndex)].streamIndex;
         if (targetStreamIdx < 0 || targetStreamIdx >= static_cast<int>(fmtCtx->nb_streams)) {
-            emit finished(asset.id, audioIndex, false, QStringLiteral("音轨流索引无效"));
+            emitFinishedSafe(asset.id, audioIndex, false, QStringLiteral("音轨流索引无效"));
             return;
         }
 
@@ -91,26 +117,26 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
         AVStream* stream = fmtCtx->streams[targetStreamIdx];
         const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
         if (!decoder) {
-            emit finished(asset.id, audioIndex, false, QStringLiteral("找不到音频解码器"));
+            emitFinishedSafe(asset.id, audioIndex, false, QStringLiteral("找不到音频解码器"));
             return;
         }
 
         raii::CodecCtxPtr decCtx(avcodec_alloc_context3(decoder));
         if (!decCtx) {
-            emit finished(asset.id, audioIndex, false, QStringLiteral("分配解码上下文失败"));
+            emitFinishedSafe(asset.id, audioIndex, false, QStringLiteral("分配解码上下文失败"));
             return;
         }
 
         err = avcodec_parameters_to_context(decCtx.get(), stream->codecpar);
         if (err < 0) {
-            emit finished(asset.id, audioIndex, false, raii::ffErrorString(err));
+            emitFinishedSafe(asset.id, audioIndex, false, raii::ffErrorString(err));
             return;
         }
         decCtx->thread_count = 0;
 
         err = avcodec_open2(decCtx.get(), decoder, nullptr);
         if (err < 0) {
-            emit finished(asset.id, audioIndex, false, raii::ffErrorString(err));
+            emitFinishedSafe(asset.id, audioIndex, false, raii::ffErrorString(err));
             return;
         }
 
@@ -130,20 +156,20 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
             0,
             nullptr);
         if (err < 0 || !rawSwr) {
-            emit finished(asset.id, audioIndex, false, QStringLiteral("初始化重采样器失败"));
+            emitFinishedSafe(asset.id, audioIndex, false, QStringLiteral("初始化重采样器失败"));
             return;
         }
         raii::SwrCtxPtr swr(rawSwr);
         err = swr_init(swr.get());
         if (err < 0) {
-            emit finished(asset.id, audioIndex, false, raii::ffErrorString(err));
+            emitFinishedSafe(asset.id, audioIndex, false, raii::ffErrorString(err));
             return;
         }
 
         raii::PacketPtr pkt(av_packet_alloc());
         raii::FramePtr frame(av_frame_alloc());
         if (!pkt || !frame) {
-            emit finished(asset.id, audioIndex, false, QStringLiteral("分配包/帧缓存失败"));
+            emitFinishedSafe(asset.id, audioIndex, false, QStringLiteral("分配包/帧缓存失败"));
             return;
         }
 
@@ -199,7 +225,7 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
 
                     if (static_cast<int>(pendingChunk.size()) >= kChunkEmitThreshold) {
                         const int offset = static_cast<int>(fullData.samples.size() - pendingChunk.size());
-                        emit chunkReady(asset.id, audioIndex, targetChannels, offset, pendingChunk);
+                        emitChunkReadySafe(asset.id, audioIndex, targetChannels, offset, pendingChunk);
                         pendingChunk.clear();
                     }
                 }
@@ -227,7 +253,7 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
         };
 
         int consecutiveErrors = 0;
-        while (!cancelFlag->load(std::memory_order_relaxed)) {
+        while (!cancelFlag->load(std::memory_order_relaxed) && self) {
             const int readRes = av_read_frame(fmtCtx.get(), pkt.get());
             if (readRes < 0) {
                 break;
@@ -247,7 +273,7 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
             }
             consecutiveErrors = 0;
 
-            while (!cancelFlag->load(std::memory_order_relaxed)) {
+            while (!cancelFlag->load(std::memory_order_relaxed) && self) {
                 const int recvRes = avcodec_receive_frame(decCtx.get(), frame.get());
                 if (recvRes == AVERROR(EAGAIN) || recvRes == AVERROR_EOF) {
                     break;
@@ -260,7 +286,7 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
             }
         }
 
-        if (cancelFlag->load(std::memory_order_relaxed)) {
+        if (cancelFlag->load(std::memory_order_relaxed) || !self) {
             return;
         }
 
@@ -285,12 +311,12 @@ void WaveformExtractor::startExtraction(const MediaAsset& asset, int audioIndex)
 
         if (!pendingChunk.empty()) {
             const int offset = static_cast<int>(fullData.samples.size() - pendingChunk.size());
-            emit chunkReady(asset.id, audioIndex, targetChannels, offset, pendingChunk);
+            emitChunkReadySafe(asset.id, audioIndex, targetChannels, offset, pendingChunk);
         }
 
         fullData.isComplete = true;
         cache.save(asset, fullData);
-        emit finished(asset.id, audioIndex, true, QString());
+        emitFinishedSafe(asset.id, audioIndex, true, QString());
     });
 }
 

@@ -1,6 +1,8 @@
 #include "MpvVideoWidget.hpp"
+#include "ThemePalette.hpp"
 
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QOpenGLContext>
 #include <algorithm>
 #include <cstring>
@@ -14,21 +16,15 @@ MpvVideoWidget::MpvVideoWidget(QWidget* parent)
     m_emptyOverlay = new QLabel(this);
     m_emptyOverlay->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_emptyOverlay->setAlignment(Qt::AlignCenter);
-    m_emptyOverlay->setStyleSheet(QStringLiteral(
-        "background-color: #0b0e14; border: 1px solid #1e2636; border-radius: 8px; padding: 16px;"));
-    m_emptyOverlay->setText(QStringLiteral(
-        "<div style='color:#cbd5e1; font-size:15px; font-weight:600; margin-bottom:6px;'>"
-        "媒体工作台监视视口</div>"
-        "<div style='color:#64748b; font-size:12px;'>"
-        "拖放视频 / 音频 / 字幕（SRT/VTT/ASS/LRC 等）到此区域，或点击左上角「导入视频 / 音频」</div>"));
 
     m_mpv = mpv_create();
     if (!m_mpv) {
+        applyTheme(mm::theme::isLight());
         return;
     }
 
     mpv_set_option_string(m_mpv, "vo", "libmpv");
-    mpv_set_option_string(m_mpv, "background-color", "#0b0e14");
+    mpv_set_option_string(m_mpv, "background-color", mm::theme::isLight() ? "#f5f8fc" : "#0b0e14");
     mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
     mpv_set_option_string(m_mpv, "keep-open", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
@@ -52,6 +48,32 @@ MpvVideoWidget::MpvVideoWidget(QWidget* parent)
 
     mpv_set_wakeup_callback(m_mpv, &MpvVideoWidget::onMpvWakeup, this);
     m_clockSinceTimeObs.start();
+    applyTheme(mm::theme::isLight());
+}
+
+void MpvVideoWidget::applyTheme(bool light) {
+    if (!m_emptyOverlay) return;
+    if (m_mpv && !m_emptyOverlay->isHidden()) {
+        mpv_set_property_string(m_mpv, "background-color", light ? "#f5f8fc" : "#0b0e14");
+    }
+    if (light) {
+        m_emptyOverlay->setStyleSheet(QStringLiteral(
+            "background-color: #f5f8fc; border: none; border-radius: 0px; padding: 18px;"));
+        m_emptyOverlay->setText(QStringLiteral(
+            "<div style='color:#0f172a; font-size:15px; font-weight:700; margin-bottom:6px;'>"
+            "媒体工作台监视视口</div>"
+            "<div style='color:#64748b; font-size:12px;'>"
+            "拖放视频 / 音频 / 字幕（SRT / VTT / ASS / LRC 等）到此区域，或点击左上角「导入媒体」</div>"));
+    } else {
+        m_emptyOverlay->setStyleSheet(QStringLiteral(
+            "background-color: #0b0e14; border: none; border-radius: 0px; padding: 18px;"));
+        m_emptyOverlay->setText(QStringLiteral(
+            "<div style='color:#e2e8f0; font-size:15px; font-weight:700; margin-bottom:6px;'>"
+            "媒体工作台监视视口</div>"
+            "<div style='color:#64748b; font-size:12px;'>"
+            "拖放视频 / 音频 / 字幕（SRT / VTT / ASS / LRC 等）到此区域，或点击左上角「导入媒体」</div>"));
+    }
+    update();
 }
 
 MpvVideoWidget::~MpvVideoWidget() {
@@ -119,6 +141,15 @@ void MpvVideoWidget::resizeEvent(QResizeEvent* event) {
     }
 }
 
+void MpvVideoWidget::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        emit doubleClicked();
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::mouseDoubleClickEvent(event);
+}
+
 void MpvVideoWidget::paintGL() {
     if (!m_mpvGL) {
         return;
@@ -171,6 +202,9 @@ void MpvVideoWidget::handleMpvEvent(mpv_event* event) {
         m_eofReached = false;
         if (m_emptyOverlay) {
             m_emptyOverlay->hide();
+        }
+        if (m_mpv) {
+            mpv_set_property_string(m_mpv, "background-color", "#0b0e14");
         }
         if (!m_pendingSubPath.isEmpty()) {
             const QString pending = m_pendingSubPath;
@@ -263,6 +297,9 @@ void MpvVideoWidget::stop() {
     m_durationSec = 0.0;
     if (m_emptyOverlay) {
         m_emptyOverlay->show();
+    }
+    if (m_mpv) {
+        mpv_set_property_string(m_mpv, "background-color", mm::theme::isLight() ? "#f5f8fc" : "#0b0e14");
     }
     const char* cmd[] = {"stop", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
@@ -381,6 +418,31 @@ void MpvVideoWidget::addExternalAudioAndSelect(const QString& audioPath) {
     if (!m_mpv || audioPath.isEmpty()) {
         return;
     }
+    // Remove previously added external audio tracks to avoid track buildup
+    int64_t count = 0;
+    if (mpv_get_property(m_mpv, "track-list/count", MPV_FORMAT_INT64, &count) >= 0) {
+        for (int64_t i = count - 1; i >= 0; --i) {
+            char* type = nullptr;
+            const QByteArray typeProp = QByteArray("track-list/") + QByteArray::number(i) + "/type";
+            mpv_get_property(m_mpv, typeProp.constData(), MPV_FORMAT_STRING, &type);
+            const bool isAudio = (type && std::strcmp(type, "audio") == 0);
+            if (type) mpv_free(type);
+            if (!isAudio) continue;
+
+            int extFlag = 0;
+            const QByteArray extProp = QByteArray("track-list/") + QByteArray::number(i) + "/external";
+            mpv_get_property(m_mpv, extProp.constData(), MPV_FORMAT_FLAG, &extFlag);
+            if (!extFlag) continue;
+
+            int64_t id = 0;
+            const QByteArray idProp = QByteArray("track-list/") + QByteArray::number(i) + "/id";
+            if (mpv_get_property(m_mpv, idProp.constData(), MPV_FORMAT_INT64, &id) >= 0 && id > 0) {
+                const QByteArray idStr = QByteArray::number(id);
+                const char* rmCmd[] = {"audio-remove", idStr.constData(), nullptr};
+                mpv_command(m_mpv, rmCmd);
+            }
+        }
+    }
     const QByteArray utf8 = audioPath.toUtf8();
     const char* cmd[] = {"audio-add", utf8.constData(), "select", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
@@ -396,6 +458,53 @@ void MpvVideoWidget::setHardwareDecoding(bool enabled) {
 QImage MpvVideoWidget::captureCurrentFrame() {
     if (!m_hasMedia) {
         return {};
+    }
+    // Prefer native-resolution, subtitle-free frame capture directly from libmpv
+    if (m_mpv) {
+        mpv_node args[2]{};
+        args[0].format = MPV_FORMAT_STRING;
+        args[0].u.string = const_cast<char*>("screenshot-raw");
+        args[1].format = MPV_FORMAT_STRING;
+        args[1].u.string = const_cast<char*>("video");
+
+        mpv_node_list list{};
+        list.num = 2;
+        list.values = args;
+
+        mpv_node cmd{};
+        cmd.format = MPV_FORMAT_NODE_ARRAY;
+        cmd.u.list = &list;
+
+        mpv_node res{};
+        if (mpv_command_node(m_mpv, &cmd, &res) >= 0) {
+            QImage nativeImg;
+            if (res.format == MPV_FORMAT_NODE_MAP && res.u.list) {
+                int w = 0, h = 0, stride = 0;
+                const uchar* pixels = nullptr;
+                std::size_t pixelBytes = 0;
+                for (int i = 0; i < res.u.list->num; ++i) {
+                    const char* k = res.u.list->keys[i];
+                    const mpv_node& v = res.u.list->values[i];
+                    if (!k) continue;
+                    if (std::strcmp(k, "w") == 0 && v.format == MPV_FORMAT_INT64) w = static_cast<int>(v.u.int64);
+                    else if (std::strcmp(k, "h") == 0 && v.format == MPV_FORMAT_INT64) h = static_cast<int>(v.u.int64);
+                    else if (std::strcmp(k, "stride") == 0 && v.format == MPV_FORMAT_INT64) stride = static_cast<int>(v.u.int64);
+                    else if (std::strcmp(k, "data") == 0 && v.format == MPV_FORMAT_BYTE_ARRAY && v.u.ba) {
+                        pixels = static_cast<const uchar*>(v.u.ba->data);
+                        pixelBytes = v.u.ba->size;
+                    }
+                }
+                if (w > 0 && h > 0 && stride >= w * 4 && pixels &&
+                    pixelBytes >= static_cast<std::size_t>(stride) * static_cast<std::size_t>(h)) {
+                    // libmpv screenshot-raw returns BGR0 (Format_RGB32 on little-endian)
+                    nativeImg = QImage(pixels, w, h, stride, QImage::Format_RGB32).copy();
+                }
+            }
+            mpv_free_node_contents(&res);
+            if (!nativeImg.isNull()) {
+                return nativeImg;
+            }
+        }
     }
     return grabFramebuffer();
 }
@@ -483,6 +592,35 @@ void MpvVideoWidget::setExternalSubtitleFile(const QString& subPath) {
     const QByteArray utf8 = subPath.toUtf8();
     const char* cmd[] = {"sub-add", utf8.constData(), "select", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
+}
+
+void MpvVideoWidget::setVideoRotate(int degrees) {
+    if (!m_mpv) {
+        return;
+    }
+    const int norm = ((degrees % 360) + 360) % 360;
+    const QByteArray val = QByteArray::number(norm);
+    mpv_set_property_string(m_mpv, "video-rotate", val.constData());
+}
+
+void MpvVideoWidget::setAspectMode(const QString& mode) {
+    if (!m_mpv) {
+        return;
+    }
+    if (mode == QStringLiteral("fill")) {
+        mpv_set_property_string(m_mpv, "video-aspect-override", "-1");
+        double ps = 1.0;
+        mpv_set_property_async(m_mpv, 0, "panscan", MPV_FORMAT_DOUBLE, &ps);
+    } else if (mode == QStringLiteral("16:9") || mode == QStringLiteral("4:3") || mode == QStringLiteral("9:16")) {
+        double ps = 0.0;
+        mpv_set_property_async(m_mpv, 0, "panscan", MPV_FORMAT_DOUBLE, &ps);
+        const QByteArray ratio = mode.toLatin1();
+        mpv_set_property_string(m_mpv, "video-aspect-override", ratio.constData());
+    } else {
+        double ps = 0.0;
+        mpv_set_property_async(m_mpv, 0, "panscan", MPV_FORMAT_DOUBLE, &ps);
+        mpv_set_property_string(m_mpv, "video-aspect-override", "-1");
+    }
 }
 
 } // namespace mm

@@ -1,18 +1,66 @@
 #include "MediaQueuePanel.hpp"
+#include "StudioIcons.hpp"
+#include "ThemePalette.hpp"
 
+#include <QAbstractButton>
 #include <QDir>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QPainter>
+#include <QPixmap>
 #include <QProgressBar>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QVBoxLayout>
 #include <algorithm>
 
 namespace mm {
 
 namespace {
+class ElidedLabel final : public QLabel {
+public:
+    explicit ElidedLabel(const QString& text,
+                         Qt::TextElideMode mode = Qt::ElideMiddle,
+                         QWidget* parent = nullptr)
+        : QLabel(text, parent), m_elideMode(mode) {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        setMinimumWidth(24);
+    }
+
+    QSize sizeHint() const override {
+        return QSize(40, QLabel::sizeHint().height());
+    }
+
+    QSize minimumSizeHint() const override {
+        return QSize(24, QLabel::minimumSizeHint().height());
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter p(this);
+        const QRect cr = contentsRect();
+        const QString elided = fontMetrics().elidedText(text(), m_elideMode, std::max(0, cr.width()));
+        style()->drawItemText(&p, cr, alignment() | Qt::TextSingleLine, palette(), isEnabled(), elided, foregroundRole());
+    }
+
+private:
+    Qt::TextElideMode m_elideMode = Qt::ElideMiddle;
+};
+
+QString formatCompactSize(qint64 bytes) {
+    if (bytes <= 0) return {};
+    if (bytes >= 1024LL * 1024 * 1024) {
+        return QStringLiteral("%1 GB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+    }
+    if (bytes >= 1024LL * 1024) {
+        return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+    }
+    return QStringLiteral("%1 KB").arg(std::max<qint64>(1, bytes / 1024));
+}
+
 bool isSameMediaPath(const QString& a, const QString& b) {
 #ifdef Q_OS_WIN
     return QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
@@ -39,19 +87,123 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
     mediaLayout->setContentsMargins(6, 6, 6, 6);
     mediaLayout->setSpacing(6);
 
-    m_mediaList = new QListWidget(mediaTab);
+    m_mediaStack = new QStackedWidget(mediaTab);
+
+    // Empty state guide card
+    auto* emptyPage = new QWidget(m_mediaStack);
+    auto* emptyLay = new QVBoxLayout(emptyPage);
+    emptyLay->setContentsMargins(14, 24, 14, 24);
+    emptyLay->setSpacing(10);
+    emptyLay->addStretch(1);
+
+    auto* emptyIcon = new QLabel(emptyPage);
+    emptyIcon->setAlignment(Qt::AlignCenter);
+    emptyIcon->setPixmap(mm::icons::importFile(QColor(QStringLiteral("#0ea5e9"))).pixmap(QSize(34, 34)));
+    emptyIcon->setStyleSheet(QStringLiteral("background: transparent;"));
+    m_emptyTitle = new QLabel(QStringLiteral("媒体库暂无素材"), emptyPage);
+    m_emptyTitle->setAlignment(Qt::AlignCenter);
+    m_emptyHint = new QLabel(QStringLiteral("拖拽视频 / 音频文件到窗口，或点击下方快速开始"), emptyPage);
+    m_emptyHint->setAlignment(Qt::AlignCenter);
+    m_emptyHint->setWordWrap(true);
+
+    auto* btnEmptyImport = new QPushButton(mm::icons::importFile(mm::theme::iconOnAccentColor()),
+                                           QStringLiteral("导入视频 / 音频"), emptyPage);
+    btnEmptyImport->setObjectName(QStringLiteral("primaryButton"));
+    btnEmptyImport->setIconSize(QSize(14, 14));
+    auto* btnEmptyOpenProj = new QPushButton(QStringLiteral("打开工程文件 (.mwb)"), emptyPage);
+    connect(btnEmptyImport, &QPushButton::clicked, this, &MediaQueuePanel::importFilesRequested);
+    connect(btnEmptyOpenProj, &QPushButton::clicked, this, &MediaQueuePanel::openProjectRequested);
+
+    emptyLay->addWidget(emptyIcon);
+    emptyLay->addWidget(m_emptyTitle);
+    emptyLay->addWidget(m_emptyHint);
+    emptyLay->addSpacing(6);
+    emptyLay->addWidget(btnEmptyImport);
+    emptyLay->addWidget(btnEmptyOpenProj);
+    emptyLay->addStretch(2);
+    m_mediaStack->addWidget(emptyPage);
+
+    auto* libraryPage = new QWidget(m_mediaStack);
+    auto* libraryLay = new QVBoxLayout(libraryPage);
+    libraryLay->setContentsMargins(0, 0, 0, 0);
+    libraryLay->setSpacing(5);
+
+    m_editSearchMedia = new QLineEdit(libraryPage);
+    m_editSearchMedia->setPlaceholderText(QStringLiteral("搜索媒体名称 / 编码..."));
+    m_editSearchMedia->setClearButtonEnabled(true);
+    m_editSearchMedia->setFixedHeight(26);
+    libraryLay->addWidget(m_editSearchMedia);
+
+    auto* filterToolsRow = new QHBoxLayout();
+    filterToolsRow->setSpacing(4);
+    m_filterKindGroup = new QButtonGroup(libraryPage);
+    m_filterKindGroup->setExclusive(true);
+    m_btnFilterAll = new QPushButton(QStringLiteral("全部"), libraryPage);
+    m_btnFilterVideo = new QPushButton(QStringLiteral("视频"), libraryPage);
+    m_btnFilterAudio = new QPushButton(QStringLiteral("音频"), libraryPage);
+    int kIdx = 0;
+    for (auto* btn : {m_btnFilterAll, m_btnFilterVideo, m_btnFilterAudio}) {
+        btn->setCheckable(true);
+        btn->setFixedHeight(22);
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { padding: 1px 8px; font-size: 11px; border-radius: 4px; }"
+            "QPushButton:checked { background: #0284c7; color: #ffffff; border-color: #0284c7; }"));
+        m_filterKindGroup->addButton(btn, kIdx++);
+        filterToolsRow->addWidget(btn);
+    }
+    m_btnFilterAll->setChecked(true);
+
+    m_comboMediaSort = new QComboBox(libraryPage);
+    m_comboMediaSort->setFixedHeight(22);
+    m_comboMediaSort->addItem(QStringLiteral("默认"), 0);
+    m_comboMediaSort->addItem(QStringLiteral("按名称"), 1);
+    m_comboMediaSort->addItem(QStringLiteral("按时长"), 2);
+    filterToolsRow->addStretch(1);
+    filterToolsRow->addWidget(m_comboMediaSort);
+    libraryLay->addLayout(filterToolsRow);
+
+    m_mediaList = new QListWidget(libraryPage);
+    m_mediaList->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_mediaList->setAlternatingRowColors(true);
+    m_mediaList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_mediaList->setContextMenuPolicy(Qt::CustomContextMenu);
-    mediaLayout->addWidget(m_mediaList, 1);
+    libraryLay->addWidget(m_mediaList, 1);
+
+    m_mediaStack->addWidget(libraryPage);
+    m_mediaStack->setCurrentIndex(0);
+    mediaLayout->addWidget(m_mediaStack, 1);
+
+    connect(m_editSearchMedia, &QLineEdit::textChanged, this, [this](const QString&) {
+        rebuildFilteredMediaList();
+    });
+    connect(m_filterKindGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        m_mediaFilterKind = id;
+        rebuildFilteredMediaList();
+    });
+    connect(m_comboMediaSort, &QComboBox::currentIndexChanged, this, [this](int) {
+        rebuildFilteredMediaList();
+    });
 
     connect(m_mediaList, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         QListWidgetItem* item = m_mediaList->itemAt(pos);
         if (!item) return;
-        const int row = m_mediaList->row(item);
-        if (row < 0 || row >= static_cast<int>(m_assets.size())) return;
-        const MediaAsset& asset = m_assets[static_cast<std::size_t>(row)];
+        const auto assetOpt = findAssetById(item->data(Qt::UserRole).toString());
+        if (!assetOpt.has_value()) return;
+        const MediaAsset& asset = *assetOpt;
 
         QMenu menu(this);
+        const auto selected = selectedAssets();
+        if (selected.size() > 1) {
+            QAction* actEnqueueSel = menu.addAction(
+                QStringLiteral("将选中的 %1 个媒体加入转换队列").arg(selected.size()));
+            connect(actEnqueueSel, &QAction::triggered, this, [this, selected]() {
+                emit batchEnqueueRequested(selected);
+            });
+            QAction* actRemoveSel = menu.addAction(
+                QStringLiteral("从媒体库移除选中的 %1 项").arg(selected.size()));
+            connect(actRemoveSel, &QAction::triggered, this, &MediaQueuePanel::onRemoveSelectedAsset);
+            menu.addSeparator();
+        }
         if (asset.hasAudio) {
             QAction* actCmp = menu.addAction(QStringLiteral("设为双声波对比 / 外部配音音轨"));
             connect(actCmp, &QAction::triggered, this, [this, asset]() {
@@ -83,94 +235,315 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
     queueLayout->setContentsMargins(6, 6, 6, 6);
     queueLayout->setSpacing(6);
 
+    auto* filterRow = new QHBoxLayout();
+    filterRow->setSpacing(6);
+    filterRow->addWidget(new QLabel(QStringLiteral("筛选:"), queueTab));
+    m_comboQueueFilter = new QComboBox(queueTab);
+    m_comboQueueFilter->addItem(QStringLiteral("全部任务"), 0);
+    m_comboQueueFilter->addItem(QStringLiteral("进行中 / 等待中"), 1);
+    m_comboQueueFilter->addItem(QStringLiteral("已完成"), 2);
+    m_comboQueueFilter->addItem(QStringLiteral("失败 / 已取消"), 3);
+    connect(m_comboQueueFilter, &QComboBox::currentIndexChanged, this, [this](int) {
+        rebuildFilteredQueueList();
+    });
+    filterRow->addWidget(m_comboQueueFilter, 1);
+    queueLayout->addLayout(filterRow);
+
     m_queueList = new QListWidget(queueTab);
     m_queueList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_queueList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     queueLayout->addWidget(m_queueList, 1);
 
-    m_btnClearDone = new QPushButton(QStringLiteral("清理已完成 / 已取消"), queueTab);
-    queueLayout->addWidget(m_btnClearDone);
+    auto* queueBtns = new QHBoxLayout();
+    queueBtns->setSpacing(6);
+    m_btnRetryFailed = new QPushButton(QStringLiteral("重试失败"), queueTab);
+    m_btnRetryFailed->setEnabled(false);
+    m_btnClearDone = new QPushButton(QStringLiteral("清理已完成"), queueTab);
+    queueBtns->addWidget(m_btnRetryFailed);
+    queueBtns->addWidget(m_btnClearDone, 1);
+    queueLayout->addLayout(queueBtns);
 
     m_tabs->addTab(queueTab, QStringLiteral("转换队列 (0)"));
 
     connect(m_mediaList, &QListWidget::currentRowChanged,
             this, &MediaQueuePanel::onMediaSelectionChanged);
+    connect(m_mediaList, &QListWidget::itemSelectionChanged,
+            this, &MediaQueuePanel::updateMediaActionButtons);
     connect(m_btnRemoveAsset, &QPushButton::clicked,
             this, &MediaQueuePanel::onRemoveSelectedAsset);
     connect(m_btnBatchQueue, &QPushButton::clicked, this, [this]() {
-        if (!m_assets.empty()) {
-            emit batchEnqueueRequested(m_assets);
-        }
-    });
-    connect(m_btnClearDone, &QPushButton::clicked,
-            this, &MediaQueuePanel::clearCompletedRequested);
-}
-
-void MediaQueuePanel::addOrSelectAsset(const MediaAsset& asset, bool selectInList) {
-    for (int i = 0; i < static_cast<int>(m_assets.size()); ++i) {
-        if (isSameMediaPath(m_assets[static_cast<std::size_t>(i)].filePath, asset.filePath)) {
-            m_assets[static_cast<std::size_t>(i)] = asset;
-            if (QListWidgetItem* existingItem = m_mediaList->item(i)) {
-                existingItem->setData(Qt::UserRole, asset.id);
-                existingItem->setToolTip(asset.filePath);
-                QWidget* refreshed = createMediaItemWidget(asset);
-                existingItem->setSizeHint(QSize(refreshed->sizeHint().width(), std::max(54, refreshed->sizeHint().height())));
-                QSignalBlocker blk(m_mediaList);
-                m_mediaList->setItemWidget(existingItem, refreshed);
-            }
-            if (selectInList) {
-                m_mediaList->setCurrentRow(i);
-            }
+        const auto selected = selectedAssets();
+        if (selected.size() > 1) {
+            emit batchEnqueueRequested(selected);
             return;
         }
+        const auto vis = visibleAssets();
+        if (!vis.empty()) {
+            emit batchEnqueueRequested(vis);
+        }
+    });
+    connect(m_btnRetryFailed, &QPushButton::clicked,
+            this, &MediaQueuePanel::retryAllFailedRequested);
+    connect(m_btnClearDone, &QPushButton::clicked,
+            this, &MediaQueuePanel::clearCompletedRequested);
+    refreshThemeStyles();
+}
+
+void MediaQueuePanel::refreshThemeStyles() {
+    const bool light = mm::theme::isLight();
+    if (m_emptyTitle) {
+        m_emptyTitle->setStyleSheet(
+            QStringLiteral("font-size: 13px; font-weight: 700; color: %1; background: transparent;")
+                .arg(mm::theme::textPrimaryHex(light)));
+    }
+    if (m_emptyHint) {
+        m_emptyHint->setStyleSheet(
+            QStringLiteral("font-size: 11px; color: %1; background: transparent;")
+                .arg(mm::theme::textMutedHex(light)));
+    }
+    for (int i = 0; i < m_mediaList->count(); ++i) {
+        if (QListWidgetItem* it = m_mediaList->item(i)) {
+            const auto assetOpt = findAssetById(it->data(Qt::UserRole).toString());
+            if (!assetOpt.has_value()) continue;
+            QWidget* refreshed = createMediaItemWidget(*assetOpt);
+            it->setSizeHint(QSize(0, std::max(56, refreshed->sizeHint().height())));
+            m_mediaList->setItemWidget(it, refreshed);
+        }
+    }
+    rebuildFilteredQueueList();
+}
+
+void MediaQueuePanel::syncMediaEmptyState() {
+    if (m_mediaStack) {
+        m_mediaStack->setCurrentIndex(m_assets.empty() ? 0 : 1);
+    }
+    m_tabs->setTabText(0, QStringLiteral("媒体库 (%1)").arg(m_assets.size()));
+    updateMediaActionButtons();
+}
+
+void MediaQueuePanel::clearAssets() {
+    QSignalBlocker blk(m_mediaList);
+    m_assets.clear();
+    m_thumbs.clear();
+    m_mediaList->clear();
+    syncMediaEmptyState();
+}
+
+void MediaQueuePanel::setMediaSearchFilter(const QString& text, int kindFilter) {
+    if (kindFilter >= 0 && kindFilter <= 2) {
+        m_mediaFilterKind = kindFilter;
+        if (QAbstractButton* btn = m_filterKindGroup ? m_filterKindGroup->button(kindFilter) : nullptr) {
+            btn->setChecked(true);
+        }
+    }
+    if (m_editSearchMedia && m_editSearchMedia->text() != text) {
+        QSignalBlocker blk(m_editSearchMedia);
+        m_editSearchMedia->setText(text);
+    }
+    rebuildFilteredMediaList();
+}
+
+int MediaQueuePanel::visibleAssetCount() const {
+    return m_mediaList ? m_mediaList->count() : 0;
+}
+
+std::optional<MediaAsset> MediaQueuePanel::findAssetById(const QString& id) const {
+    for (const auto& a : m_assets) {
+        if (a.id == id) return a;
+    }
+    return std::nullopt;
+}
+
+std::vector<MediaAsset> MediaQueuePanel::visibleAssets() const {
+    const QString query = m_editSearchMedia ? m_editSearchMedia->text().trimmed() : QString();
+    std::vector<MediaAsset> out;
+    out.reserve(m_assets.size());
+    for (const auto& a : m_assets) {
+        if (m_mediaFilterKind == 1 && a.kind != MediaKind::Video) continue;
+        if (m_mediaFilterKind == 2 && a.kind == MediaKind::Video) continue;
+        if (!query.isEmpty()) {
+            bool matched = a.fileName.contains(query, Qt::CaseInsensitive) ||
+                           a.filePath.contains(query, Qt::CaseInsensitive);
+            if (!matched && a.videoTrack.has_value()) {
+                matched = a.videoTrack->codecName.contains(query, Qt::CaseInsensitive);
+            }
+            if (!matched && !a.audioTracks.empty()) {
+                matched = a.audioTracks.front().codecName.contains(query, Qt::CaseInsensitive);
+            }
+            if (!matched) continue;
+        }
+        out.push_back(a);
     }
 
-    m_assets.push_back(asset);
+    const int sortMode = m_comboMediaSort ? m_comboMediaSort->currentData().toInt() : 0;
+    if (sortMode == 1) {
+        std::sort(out.begin(), out.end(), [](const MediaAsset& x, const MediaAsset& y) {
+            return QString::localeAwareCompare(x.fileName, y.fileName) < 0;
+        });
+    } else if (sortMode == 2) {
+        std::sort(out.begin(), out.end(), [](const MediaAsset& x, const MediaAsset& y) {
+            return x.durationSec > y.durationSec;
+        });
+    }
+    return out;
+}
 
-    auto* item = new QListWidgetItem();
-    item->setData(Qt::UserRole, asset.id);
-    item->setToolTip(asset.filePath);
-    QWidget* widget = createMediaItemWidget(asset);
-    item->setSizeHint(QSize(widget->sizeHint().width(), std::max(54, widget->sizeHint().height())));
+void MediaQueuePanel::rebuildFilteredMediaList(const QString& selectAssetId) {
+    if (!m_mediaList) return;
+    QString targetId = selectAssetId;
+    if (targetId.isEmpty()) {
+        if (const auto cur = currentAsset()) {
+            targetId = cur->id;
+        }
+    }
+
+    const auto visible = visibleAssets();
+    int targetRow = -1;
     {
         QSignalBlocker blk(m_mediaList);
-        m_mediaList->addItem(item);
-        m_mediaList->setItemWidget(item, widget);
+        m_mediaList->clear();
+        for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
+            const auto& asset = visible[static_cast<std::size_t>(i)];
+            auto* item = new QListWidgetItem();
+            item->setData(Qt::UserRole, asset.id);
+            item->setToolTip(asset.filePath);
+            QWidget* widget = createMediaItemWidget(asset);
+            item->setSizeHint(QSize(0, std::max(56, widget->sizeHint().height())));
+            m_mediaList->addItem(item);
+            m_mediaList->setItemWidget(item, widget);
+            if (!targetId.isEmpty() && asset.id == targetId) {
+                targetRow = i;
+            }
+        }
     }
 
-    m_tabs->setTabText(0, QStringLiteral("媒体库 (%1)").arg(m_assets.size()));
-    m_btnBatchQueue->setEnabled(!m_assets.empty());
-    if (selectInList) {
-        m_mediaList->setCurrentItem(item);
+    syncMediaEmptyState();
+    if (targetRow >= 0) {
+        m_mediaList->setCurrentRow(targetRow);
+    } else {
+        if (m_mediaList->count() > 0) {
+            QSignalBlocker blk(m_mediaList);
+            m_mediaList->setCurrentRow(0);
+        }
+        updateMediaActionButtons();
     }
+}
+
+void MediaQueuePanel::updateMediaActionButtons() {
+    const auto selected = selectedAssets();
+    const int visCount = m_mediaList ? m_mediaList->count() : 0;
+    if (m_btnBatchQueue) {
+        if (selected.size() > 1) {
+            m_btnBatchQueue->setText(QStringLiteral("选中 %1 项加入队列").arg(selected.size()));
+            m_btnBatchQueue->setEnabled(true);
+        } else if (visCount < static_cast<int>(m_assets.size())) {
+            m_btnBatchQueue->setText(QStringLiteral("筛选 %1 项加入队列").arg(visCount));
+            m_btnBatchQueue->setEnabled(visCount > 0);
+        } else {
+            m_btnBatchQueue->setText(QStringLiteral("全部加入队列"));
+            m_btnBatchQueue->setEnabled(!m_assets.empty());
+        }
+    }
+    if (m_btnRemoveAsset) {
+        if (selected.size() > 1) {
+            m_btnRemoveAsset->setText(QStringLiteral("移除 (%1)").arg(selected.size()));
+            m_btnRemoveAsset->setEnabled(true);
+        } else {
+            m_btnRemoveAsset->setText(QStringLiteral("移除"));
+            m_btnRemoveAsset->setEnabled(currentAsset().has_value());
+        }
+    }
+}
+
+void MediaQueuePanel::addOrSelectAsset(const MediaAsset& asset, bool selectInList, const QImage& thumbnail) {
+    if (!thumbnail.isNull()) {
+        m_thumbs.insert(asset.id, thumbnail);
+    }
+    QString effectiveId = asset.id;
+    bool updatedExisting = false;
+    for (auto& existing : m_assets) {
+        if (isSameMediaPath(existing.filePath, asset.filePath)) {
+            effectiveId = asset.id;
+            existing = asset;
+            updatedExisting = true;
+            break;
+        }
+    }
+    if (!updatedExisting) {
+        m_assets.push_back(asset);
+    }
+
+    // If caller wants this item selected, make sure it is not hidden by an active search/filter.
+    if (selectInList) {
+        const auto visBefore = visibleAssets();
+        const bool isVis = std::any_of(visBefore.begin(), visBefore.end(),
+                                       [&](const MediaAsset& a) { return a.id == effectiveId; });
+        if (!isVis) {
+            m_mediaFilterKind = 0;
+            if (m_btnFilterAll) m_btnFilterAll->setChecked(true);
+            if (m_editSearchMedia) {
+                QSignalBlocker blk(m_editSearchMedia);
+                m_editSearchMedia->clear();
+            }
+        }
+    }
+
+    rebuildFilteredMediaList(selectInList ? effectiveId : QString());
 }
 
 QWidget* MediaQueuePanel::createMediaItemWidget(const MediaAsset& asset) {
     auto* card = new QWidget(m_mediaList);
-    card->setStyleSheet(QStringLiteral("background: transparent;"));
-    auto* lay = new QVBoxLayout(card);
-    lay->setContentsMargins(8, 6, 8, 6);
-    lay->setSpacing(4);
+    card->setObjectName(QStringLiteral("mediaItemCard"));
+    card->setStyleSheet(QStringLiteral("#mediaItemCard { background: transparent; }"));
+    auto* outerRow = new QHBoxLayout(card);
+    outerRow->setContentsMargins(6, 5, 8, 5);
+    outerRow->setSpacing(8);
+
+    const bool light = mm::theme::isLight();
+    const bool isVideo = (asset.kind == MediaKind::Video);
+    auto* thumbLbl = new QLabel(card);
+    thumbLbl->setFixedSize(56, 36);
+    thumbLbl->setAlignment(Qt::AlignCenter);
+    const QImage thumb = m_thumbs.value(asset.id);
+    if (!thumb.isNull()) {
+        thumbLbl->setPixmap(QPixmap::fromImage(thumb).scaled(
+            thumbLbl->size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+        thumbLbl->setStyleSheet(
+            light ? QStringLiteral("border: 1px solid #cbd5e1; border-radius: 4px; background: #e2e8f0;")
+                  : QStringLiteral("border: 1px solid #2b3548; border-radius: 4px; background: #0b0e14;"));
+    } else {
+        thumbLbl->setText(isVideo ? QStringLiteral("VID") : QStringLiteral("♪"));
+        if (light) {
+            thumbLbl->setStyleSheet(
+                isVideo
+                    ? QStringLiteral("background:#e0e7ff; color:#3730a3; border:1px solid #a5b4fc; border-radius:4px; font-size:10px; font-weight:700;")
+                    : QStringLiteral("background:#ccfbf1; color:#0f766e; border:1px solid #5eead4; border-radius:4px; font-size:14px; font-weight:700;"));
+        } else {
+            thumbLbl->setStyleSheet(
+                isVideo
+                    ? QStringLiteral("background:#1e1b4b; color:#a5b4fc; border:1px solid #4338ca; border-radius:4px; font-size:10px; font-weight:700;")
+                    : QStringLiteral("background:#042f2e; color:#5eead4; border:1px solid #0f766e; border-radius:4px; font-size:14px; font-weight:700;"));
+        }
+    }
+    outerRow->addWidget(thumbLbl);
+
+    auto* lay = new QVBoxLayout();
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(3);
 
     auto* top = new QHBoxLayout();
-    top->setSpacing(6);
+    top->setSpacing(5);
 
-    const bool isVideo = (asset.kind == MediaKind::Video);
-    auto* badge = new QLabel(isVideo ? QStringLiteral("VIDEO") : QStringLiteral("AUDIO"), card);
-    badge->setStyleSheet(
-        isVideo
-            ? QStringLiteral("background:#1e1b4b; color:#a5b4fc; border:1px solid #4338ca; "
-                             "border-radius:4px; padding:1px 5px; font-size:10px; font-weight:700;")
-            : QStringLiteral("background:#042f2e; color:#5eead4; border:1px solid #0f766e; "
-                             "border-radius:4px; padding:1px 5px; font-size:10px; font-weight:700;"));
-
-    auto* nameLbl = new QLabel(asset.fileName, card);
-    nameLbl->setStyleSheet(QStringLiteral("color:#f1f5f9; font-size:12px; font-weight:600;"));
-    nameLbl->setMinimumWidth(80);
+    auto* nameLbl = new ElidedLabel(asset.fileName, Qt::ElideMiddle, card);
+    nameLbl->setStyleSheet(
+        QStringLiteral("font-size:12px; font-weight:600; color:%1;").arg(mm::theme::textPrimaryHex(light)));
+    nameLbl->setToolTip(asset.filePath);
 
     auto* durLbl = new QLabel(formatTimeShort(asset.durationSec), card);
-    durLbl->setStyleSheet(QStringLiteral("color:#7dd3fc; font-family:Consolas, monospace; font-size:11px;"));
+    durLbl->setStyleSheet(
+        QStringLiteral("color:%1; font-family:Consolas, monospace; font-size:11px; font-weight:600;")
+            .arg(mm::theme::accentSkyHex(light)));
 
-    top->addWidget(badge);
     top->addWidget(nameLbl, 1);
     top->addWidget(durLbl);
     lay->addLayout(top);
@@ -190,41 +563,67 @@ QWidget* MediaQueuePanel::createMediaItemWidget(const MediaAsset& asset) {
         specs << QStringLiteral("无音轨");
     }
 
-    auto* subLbl = new QLabel(specs.join(QStringLiteral("  ·  ")), card);
-    subLbl->setStyleSheet(QStringLiteral("color:#8b98ab; font-size:11px;"));
+    auto* subLbl = new ElidedLabel(specs.join(QStringLiteral(" · ")), Qt::ElideRight, card);
+    subLbl->setStyleSheet(
+        QStringLiteral("color:%1; font-size:11px;").arg(mm::theme::textMutedHex(light)));
     lay->addWidget(subLbl);
 
+    outerRow->addLayout(lay, 1);
     return card;
 }
 
 std::optional<MediaAsset> MediaQueuePanel::currentAsset() const {
-    const int row = m_mediaList->currentRow();
-    if (row < 0 || row >= static_cast<int>(m_assets.size())) {
-        return std::nullopt;
+    if (!m_mediaList) return std::nullopt;
+    QListWidgetItem* item = m_mediaList->currentItem();
+    if (!item) return std::nullopt;
+    return findAssetById(item->data(Qt::UserRole).toString());
+}
+
+std::vector<MediaAsset> MediaQueuePanel::selectedAssets() const {
+    std::vector<MediaAsset> out;
+    if (!m_mediaList) return out;
+    for (QListWidgetItem* item : m_mediaList->selectedItems()) {
+        if (const auto asset = findAssetById(item->data(Qt::UserRole).toString())) {
+            out.push_back(*asset);
+        }
     }
-    return m_assets[static_cast<std::size_t>(row)];
+    return out;
 }
 
 void MediaQueuePanel::onMediaSelectionChanged() {
-    const int row = m_mediaList->currentRow();
-    m_btnRemoveAsset->setEnabled(row >= 0);
-    if (row >= 0 && row < static_cast<int>(m_assets.size())) {
-        emit assetSelected(m_assets[static_cast<std::size_t>(row)].id);
+    const auto cur = currentAsset();
+    updateMediaActionButtons();
+    if (cur.has_value()) {
+        emit assetSelected(cur->id);
     }
 }
 
 void MediaQueuePanel::onRemoveSelectedAsset() {
-    const int row = m_mediaList->currentRow();
-    if (row < 0 || row >= static_cast<int>(m_assets.size())) {
-        return;
+    const auto selected = selectedAssets();
+    QStringList removeIds;
+    for (const auto& a : selected) {
+        removeIds.append(a.id);
     }
-    const QString removedId = m_assets[static_cast<std::size_t>(row)].id;
-    m_assets.erase(m_assets.begin() + row);
-    delete m_mediaList->takeItem(row);
+    if (removeIds.isEmpty()) {
+        if (const auto cur = currentAsset()) {
+            removeIds.append(cur->id);
+        }
+    }
+    if (removeIds.isEmpty()) return;
 
-    m_tabs->setTabText(0, QStringLiteral("媒体库 (%1)").arg(m_assets.size()));
-    m_btnBatchQueue->setEnabled(!m_assets.empty());
-    emit assetRemoved(removedId);
+    m_assets.erase(std::remove_if(m_assets.begin(), m_assets.end(),
+                                  [&](const MediaAsset& a) { return removeIds.contains(a.id); }),
+                   m_assets.end());
+    for (const QString& id : removeIds) {
+        m_thumbs.remove(id);
+    }
+
+    rebuildFilteredMediaList();
+    if (removeIds.size() == 1) {
+        emit assetRemoved(removeIds.first());
+    } else {
+        emit assetsRemoved(removeIds);
+    }
 }
 
 void MediaQueuePanel::switchToMediaTab() {
@@ -239,8 +638,8 @@ QString MediaQueuePanel::statusLabel(TaskStatus status) {
     switch (status) {
     case TaskStatus::Queued:    return QStringLiteral("等待中");
     case TaskStatus::Running:   return QStringLiteral("转换中");
-    case TaskStatus::Completed: return QStringLiteral("已完成");
-    case TaskStatus::Failed:    return QStringLiteral("失败");
+    case TaskStatus::Completed: return QStringLiteral("✓ 已完成");
+    case TaskStatus::Failed:    return QStringLiteral("✕ 失败");
     case TaskStatus::Cancelled: return QStringLiteral("已取消");
     }
     return {};
@@ -248,89 +647,99 @@ QString MediaQueuePanel::statusLabel(TaskStatus status) {
 
 QWidget* MediaQueuePanel::createTaskItemWidget(const ConvertTask& task) {
     auto* container = new QWidget(m_queueList);
-    container->setStyleSheet(QStringLiteral("background: transparent;"));
+    container->setObjectName(QStringLiteral("taskItemCard"));
+    container->setStyleSheet(QStringLiteral("#taskItemCard { background: transparent; }"));
     auto* layout = new QVBoxLayout(container);
     layout->setContentsMargins(8, 7, 8, 7);
     layout->setSpacing(5);
 
-    auto* topRow = new QHBoxLayout();
+    const bool light = mm::theme::isLight();
+
     QString targetTag = QFileInfo(task.outputPath).suffix().toUpper();
     if (task.preset.exportMode == ExportMode::VideoTrimCopy) targetTag = QStringLiteral("快剪 ") + targetTag;
+    else if (task.preset.exportMode == ExportMode::VideoTranscodeTransform) targetTag = QStringLiteral("精转 ") + targetTag;
     else if (task.preset.exportMode == ExportMode::VideoMute) targetTag = QStringLiteral("静音 ") + targetTag;
     else if (task.preset.exportMode == ExportMode::VideoMuxAudio) targetTag = QStringLiteral("合成 ") + targetTag;
     else if (task.preset.exportMode == ExportMode::VideoBurnSubtitles) targetTag = QStringLiteral("烧录 ") + targetTag;
+    else if (task.preset.exportMode == ExportMode::VideoSoftSubtitles) targetTag = QStringLiteral("软字 ") + targetTag;
+    else if (task.preset.exportMode == ExportMode::VideoToGif) targetTag = QStringLiteral("GIF 动图");
     else if (task.preset.exportMode == ExportMode::ConcatKeepAudio ||
              task.preset.exportMode == ExportMode::ConcatKeepVideo) targetTag = QStringLiteral("拼合 ") + targetTag;
 
-    auto* nameLbl = new QLabel(QStringLiteral("%1  ->  %2").arg(task.sourceName, targetTag), container);
-    nameLbl->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 12px; color: #e2e8f0;"));
-    nameLbl->setToolTip(task.outputPath);
+    // Row 1: Left-pinned status badge + target format tag + right-aligned metric (always 100% visible!)
+    auto* headerRow = new QHBoxLayout();
+    headerRow->setSpacing(6);
 
     auto* stateLbl = new QLabel(statusLabel(task.status), container);
     stateLbl->setObjectName(QStringLiteral("stateLbl"));
-    QString badgeStyle = QStringLiteral("background:#1e293b; color:#94a3b8; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+    QString badgeStyle = light
+        ? QStringLiteral("background:#e2e8f0; color:#475569; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+        : QStringLiteral("background:#1e293b; color:#94a3b8; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     if (task.status == TaskStatus::Running) {
-        badgeStyle = QStringLiteral("background:#0c4a6e; color:#7dd3fc; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+        badgeStyle = light
+            ? QStringLiteral("background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+            : QStringLiteral("background:#0c4a6e; color:#7dd3fc; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     } else if (task.status == TaskStatus::Completed) {
-        badgeStyle = QStringLiteral("background:#064e3b; color:#6ee7b7; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+        badgeStyle = light
+            ? QStringLiteral("background:#d1fae5; color:#065f46; border:1px solid #a7f3d0; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+            : QStringLiteral("background:#064e3b; color:#6ee7b7; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     } else if (task.status == TaskStatus::Failed) {
-        badgeStyle = QStringLiteral("background:#450a0a; color:#fca5a5; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+        badgeStyle = light
+            ? QStringLiteral("background:#fee2e2; color:#991b1b; border:1px solid #fecaca; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+            : QStringLiteral("background:#450a0a; color:#fca5a5; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     }
     stateLbl->setStyleSheet(badgeStyle);
 
-    topRow->addWidget(nameLbl, 1);
-    topRow->addWidget(stateLbl);
-    layout->addLayout(topRow);
+    auto* tagLbl = new QLabel(targetTag.isEmpty() ? QStringLiteral("输出") : targetTag, container);
+    tagLbl->setStyleSheet(
+        light
+            ? QStringLiteral("background:#f1f5f9; color:#334155; border:1px solid #cbd5e1; border-radius:4px; padding:1px 5px; font-size:10px; font-weight:600;")
+            : QStringLiteral("background:#1a2232; color:#cbd5e1; border:1px solid #2b364a; border-radius:4px; padding:1px 5px; font-size:10px; font-weight:600;"));
 
-    auto* progRow = new QHBoxLayout();
-    progRow->setSpacing(6);
-    auto* bar = new QProgressBar(container);
-    bar->setObjectName(QStringLiteral("progressBar"));
-    bar->setRange(0, 100);
-    bar->setTextVisible(false);
-    bar->setFixedHeight(6);
-    bar->setValue(static_cast<int>(task.progressPercent + 0.5));
-
-    auto* pctLbl = new QLabel(QStringLiteral("%1%").arg(static_cast<int>(task.progressPercent + 0.5)), container);
+    QString rightMetric;
+    if (task.status == TaskStatus::Completed) {
+        const QFileInfo outFi(task.outputPath);
+        rightMetric = outFi.exists() ? formatCompactSize(outFi.size()) : QStringLiteral("100%");
+    } else if (task.status == TaskStatus::Running || task.status == TaskStatus::Queued) {
+        rightMetric = QStringLiteral("%1%").arg(static_cast<int>(task.progressPercent + 0.5));
+    }
+    auto* pctLbl = new QLabel(rightMetric, container);
     pctLbl->setObjectName(QStringLiteral("pctLbl"));
-    pctLbl->setStyleSheet(QStringLiteral("color:#94a3b8; font-family:Consolas, monospace; font-size:11px;"));
-    pctLbl->setFixedWidth(34);
+    pctLbl->setStyleSheet(
+        QStringLiteral("color:%1; font-family:Consolas, monospace; font-size:11px; font-weight:600;")
+            .arg(task.status == TaskStatus::Running ? mm::theme::accentSkyHex(light)
+                                                    : mm::theme::textSecondaryHex(light)));
     pctLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-    progRow->addWidget(bar, 1);
-    progRow->addWidget(pctLbl);
-    layout->addLayout(progRow);
+    headerRow->addWidget(stateLbl);
+    headerRow->addWidget(tagLbl);
+    headerRow->addStretch(1);
+    headerRow->addWidget(pctLbl);
+    layout->addLayout(headerRow);
 
-    QString detail = task.errorMessage;
-    if (detail.isEmpty() && task.status == TaskStatus::Running) {
-        detail = task.speedText.isEmpty() ? QStringLiteral("准备中...") : QStringLiteral("速率: %1").arg(task.speedText);
-        if (task.etaSeconds.has_value()) {
-            detail += QStringLiteral(" | 剩余 %1s").arg(*task.etaSeconds);
-        }
-    } else if (detail.isEmpty() && task.status == TaskStatus::Completed) {
-        detail = QDir::toNativeSeparators(task.outputPath);
-    }
+    // Row 2: Auto-elided filename (middle ellipsis preserves start + suffix, never overflows panel!)
+    const QFileInfo outFi(task.outputPath);
+    const QString displayName = (task.status == TaskStatus::Completed && !outFi.fileName().isEmpty())
+                                    ? outFi.fileName()
+                                    : task.sourceName;
+    auto* nameLbl = new ElidedLabel(displayName, Qt::ElideMiddle, container);
+    nameLbl->setStyleSheet(
+        QStringLiteral("font-weight: 600; font-size: 12px; color: %1;").arg(mm::theme::textPrimaryHex(light)));
+    const QString fullTip = QStringLiteral("源文件：%1\n输出路径：%2")
+                                .arg(task.sourceName, QDir::toNativeSeparators(task.outputPath));
+    nameLbl->setToolTip(fullTip);
+    layout->addWidget(nameLbl);
 
-    auto* detailLbl = new QLabel(detail, container);
-    detailLbl->setObjectName(QStringLiteral("detailLbl"));
-    detailLbl->setStyleSheet(QStringLiteral("color: #8b95a5; font-size: 11px;"));
-    detailLbl->setTextFormat(Qt::PlainText);
-    detailLbl->setWordWrap(false);
-    detailLbl->setMinimumWidth(40);
-    detailLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    detailLbl->setToolTip(detail);
-
+    // Row 3: State-specific clean footer
     if (task.status == TaskStatus::Completed) {
-        // Show full-width output path row, then left-align action buttons cleanly below it
-        layout->addWidget(detailLbl);
-
         auto* actionRow = new QHBoxLayout();
         actionRow->setSpacing(6);
 
         auto* btnLoadLib = new QPushButton(QStringLiteral("载入媒体库"), container);
         btnLoadLib->setFixedHeight(22);
         btnLoadLib->setStyleSheet(QStringLiteral("padding: 1px 8px; font-size: 11px;"));
-        btnLoadLib->setToolTip(QStringLiteral("将该成品加入左侧媒体库并立即载入查看声波与试听"));
+        btnLoadLib->setToolTip(QStringLiteral("将该成品加入左侧媒体库并立即载入查看声波与试听\n%1")
+                                   .arg(QDir::toNativeSeparators(task.outputPath)));
         connect(btnLoadLib, &QPushButton::clicked, this, [this, out = task.outputPath]() {
             emit loadOutputToLibraryRequested(out);
         });
@@ -338,70 +747,152 @@ QWidget* MediaQueuePanel::createTaskItemWidget(const ConvertTask& task) {
         auto* btnOpen = new QPushButton(QStringLiteral("定位文件夹"), container);
         btnOpen->setFixedHeight(22);
         btnOpen->setStyleSheet(QStringLiteral("padding: 1px 8px; font-size: 11px;"));
-        btnOpen->setToolTip(QStringLiteral("在文件管理器中打开所在文件夹并选中该文件"));
+        btnOpen->setToolTip(QStringLiteral("在文件管理器中打开所在文件夹并选中该文件\n%1")
+                                .arg(QDir::toNativeSeparators(task.outputPath)));
         connect(btnOpen, &QPushButton::clicked, this, [this, out = task.outputPath]() {
             emit openOutputFolderRequested(out);
+        });
+
+        auto* btnDel = new QPushButton(QStringLiteral("×"), container);
+        btnDel->setFixedSize(22, 22);
+        btnDel->setStyleSheet(QStringLiteral("padding: 0px; font-size: 13px;"));
+        btnDel->setToolTip(QStringLiteral("从队列记录中移除（不会删除本地成品文件）"));
+        connect(btnDel, &QPushButton::clicked, this, [this, id = task.taskId]() {
+            emit removeTaskRequested(id);
         });
 
         actionRow->addWidget(btnLoadLib);
         actionRow->addWidget(btnOpen);
         actionRow->addStretch(1);
+        actionRow->addWidget(btnDel);
         layout->addLayout(actionRow);
-    } else {
-        auto* bottomRow = new QHBoxLayout();
-        bottomRow->addWidget(detailLbl, 1);
+    } else if (task.status == TaskStatus::Queued || task.status == TaskStatus::Running) {
+        auto* bar = new QProgressBar(container);
+        bar->setObjectName(QStringLiteral("progressBar"));
+        bar->setRange(0, 100);
+        bar->setTextVisible(false);
+        bar->setFixedHeight(5);
+        bar->setValue(static_cast<int>(task.progressPercent + 0.5));
+        layout->addWidget(bar);
 
-        if (task.status == TaskStatus::Queued || task.status == TaskStatus::Running) {
-            auto* btnCancel = new QPushButton(QStringLiteral("取消"), container);
-            btnCancel->setFixedHeight(22);
-            connect(btnCancel, &QPushButton::clicked, this, [this, id = task.taskId]() {
-                emit cancelTaskRequested(id);
-            });
-            bottomRow->addWidget(btnCancel);
-        } else {
-            auto* btnRetry = new QPushButton(QStringLiteral("重试"), container);
-            btnRetry->setFixedHeight(22);
-            connect(btnRetry, &QPushButton::clicked, this, [this, id = task.taskId]() {
-                emit retryTaskRequested(id);
-            });
-            auto* btnDel = new QPushButton(QStringLiteral("移除"), container);
-            btnDel->setFixedHeight(22);
-            connect(btnDel, &QPushButton::clicked, this, [this, id = task.taskId]() {
-                emit removeTaskRequested(id);
-            });
-            bottomRow->addWidget(btnRetry);
-            bottomRow->addWidget(btnDel);
+        QString detail = task.status == TaskStatus::Queued
+                             ? QStringLiteral("排队等待空闲线程...")
+                             : (task.speedText.isEmpty() ? QStringLiteral("正在准备编码...")
+                                                         : QStringLiteral("速率: %1").arg(task.speedText));
+        if (task.status == TaskStatus::Running && task.etaSeconds.has_value()) {
+            detail += QStringLiteral(" · 剩余 %1s").arg(*task.etaSeconds);
         }
 
+        auto* bottomRow = new QHBoxLayout();
+        bottomRow->setSpacing(6);
+        auto* detailLbl = new ElidedLabel(detail, Qt::ElideRight, container);
+        detailLbl->setObjectName(QStringLiteral("detailLbl"));
+        detailLbl->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 11px;").arg(mm::theme::textMutedHex(light)));
+        detailLbl->setToolTip(detail);
+
+        auto* btnCancel = new QPushButton(QStringLiteral("取消"), container);
+        btnCancel->setFixedHeight(22);
+        btnCancel->setStyleSheet(QStringLiteral("padding: 1px 8px; font-size: 11px;"));
+        connect(btnCancel, &QPushButton::clicked, this, [this, id = task.taskId]() {
+            emit cancelTaskRequested(id);
+        });
+
+        bottomRow->addWidget(detailLbl, 1);
+        bottomRow->addWidget(btnCancel);
+        layout->addLayout(bottomRow);
+    } else {
+        const QString errText = task.errorMessage.isEmpty()
+                                    ? (task.status == TaskStatus::Cancelled ? QStringLiteral("任务已手动取消")
+                                                                            : QStringLiteral("转码失败，请重试或检查日志"))
+                                    : task.errorMessage;
+        auto* bottomRow = new QHBoxLayout();
+        bottomRow->setSpacing(6);
+        auto* detailLbl = new ElidedLabel(errText, Qt::ElideRight, container);
+        detailLbl->setObjectName(QStringLiteral("detailLbl"));
+        detailLbl->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 11px;")
+                .arg(task.status == TaskStatus::Failed ? mm::theme::accentDangerHex(light)
+                                                       : mm::theme::textMutedHex(light)));
+        detailLbl->setToolTip(errText);
+
+        auto* btnRetry = new QPushButton(QStringLiteral("重试"), container);
+        btnRetry->setFixedHeight(22);
+        btnRetry->setStyleSheet(QStringLiteral("padding: 1px 8px; font-size: 11px;"));
+        connect(btnRetry, &QPushButton::clicked, this, [this, id = task.taskId]() {
+            emit retryTaskRequested(id);
+        });
+        auto* btnDel = new QPushButton(QStringLiteral("移除"), container);
+        btnDel->setFixedHeight(22);
+        btnDel->setStyleSheet(QStringLiteral("padding: 1px 8px; font-size: 11px;"));
+        connect(btnDel, &QPushButton::clicked, this, [this, id = task.taskId]() {
+            emit removeTaskRequested(id);
+        });
+
+        bottomRow->addWidget(detailLbl, 1);
+        bottomRow->addWidget(btnRetry);
+        bottomRow->addWidget(btnDel);
         layout->addLayout(bottomRow);
     }
     return container;
 }
 
 void MediaQueuePanel::refreshQueue(const std::vector<ConvertTask>& tasks) {
+    m_lastTasks = tasks;
+    rebuildFilteredQueueList();
+}
+
+void MediaQueuePanel::rebuildFilteredQueueList() {
     m_queueList->clear();
     m_taskItems.clear();
 
+    const int filterMode = m_comboQueueFilter ? m_comboQueueFilter->currentData().toInt() : 0;
     int activeOrPending = 0;
-    for (const ConvertTask& t : tasks) {
+    int failedOrCancelled = 0;
+    for (const ConvertTask& t : m_lastTasks) {
         if (t.status == TaskStatus::Queued || t.status == TaskStatus::Running) {
             ++activeOrPending;
         }
+        if (t.status == TaskStatus::Failed || t.status == TaskStatus::Cancelled) {
+            ++failedOrCancelled;
+        }
+
+        bool showItem = true;
+        if (filterMode == 1) {
+            showItem = (t.status == TaskStatus::Queued || t.status == TaskStatus::Running);
+        } else if (filterMode == 2) {
+            showItem = (t.status == TaskStatus::Completed);
+        } else if (filterMode == 3) {
+            showItem = (t.status == TaskStatus::Failed || t.status == TaskStatus::Cancelled);
+        }
+        if (!showItem) {
+            continue;
+        }
+
         auto* item = new QListWidgetItem(m_queueList);
         QWidget* widget = createTaskItemWidget(t);
-        item->setSizeHint(widget->sizeHint());
+        item->setSizeHint(QSize(0, widget->sizeHint().height()));
         m_queueList->addItem(item);
         m_queueList->setItemWidget(item, widget);
         m_taskItems.insert(t.taskId, item);
     }
 
-    m_tabs->setTabText(1, QStringLiteral("转换队列 (%1)").arg(tasks.size()));
+    if (m_btnRetryFailed) {
+        m_btnRetryFailed->setEnabled(failedOrCancelled > 0);
+    }
+    m_tabs->setTabText(1, QStringLiteral("转换队列 (%1)").arg(m_lastTasks.size()));
     if (activeOrPending > 0) {
-        m_tabs->setTabText(1, QStringLiteral("转换队列 (%1/%2)").arg(activeOrPending).arg(tasks.size()));
+        m_tabs->setTabText(1, QStringLiteral("转换队列 (%1/%2)").arg(activeOrPending).arg(m_lastTasks.size()));
     }
 }
 
 void MediaQueuePanel::updateSingleTask(const ConvertTask& task) {
+    for (auto& existing : m_lastTasks) {
+        if (existing.taskId == task.taskId) {
+            existing = task;
+            break;
+        }
+    }
     if (!m_taskItems.contains(task.taskId)) {
         return;
     }
@@ -419,22 +910,28 @@ void MediaQueuePanel::updateSingleTask(const ConvertTask& task) {
             pctLbl->setText(QStringLiteral("%1%").arg(static_cast<int>(task.progressPercent + 0.5)));
         }
         if (auto* detailLbl = oldWidget->findChild<QLabel*>(QStringLiteral("detailLbl"))) {
-            QString detail = task.speedText.isEmpty()
-                ? QStringLiteral("处理中...")
-                : QStringLiteral("速率: %1").arg(task.speedText);
+            const QString detail = task.speedText.isEmpty()
+                ? QStringLiteral("正在处理...")
+                : (task.speedText.startsWith(QStringLiteral("Pass"))
+                       ? task.speedText
+                       : QStringLiteral("速率: %1").arg(task.speedText));
+            QString fullDetail = detail;
             if (task.etaSeconds.has_value()) {
-                detail += QStringLiteral(" | 剩余 %1s").arg(*task.etaSeconds);
+                fullDetail += QStringLiteral(" · 剩余 %1s").arg(*task.etaSeconds);
             }
-            detailLbl->setText(detail);
+            detailLbl->setText(fullDetail);
         }
         if (auto* stateLbl = oldWidget->findChild<QLabel*>(QStringLiteral("stateLbl"))) {
             stateLbl->setText(statusLabel(task.status));
-            stateLbl->setStyleSheet(QStringLiteral("background:#0c4a6e; color:#7dd3fc; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;"));
+            stateLbl->setStyleSheet(
+                mm::theme::isLight()
+                    ? QStringLiteral("background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+                    : QStringLiteral("background:#0c4a6e; color:#7dd3fc; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;"));
         }
     } else {
-        // State transition changes action buttons -> rebuild item widget cleanly
+        // State transition changes layout -> rebuild item widget cleanly
         QWidget* newWidget = createTaskItemWidget(task);
-        item->setSizeHint(newWidget->sizeHint());
+        item->setSizeHint(QSize(0, newWidget->sizeHint().height()));
         m_queueList->setItemWidget(item, newWidget);
     }
 }

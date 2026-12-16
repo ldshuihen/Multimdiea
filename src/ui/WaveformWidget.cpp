@@ -1,4 +1,5 @@
 #include "WaveformWidget.hpp"
+#include "ThemePalette.hpp"
 #include "core/TimelineOps.hpp"
 
 #include <QAction>
@@ -366,24 +367,25 @@ void WaveformWidget::rebuildStaticCache() {
     const int w = std::max(1, width());
     const int h = std::max(1, height());
     const qreal dpr = devicePixelRatioF();
+    const bool light = mm::theme::isLight();
 
     m_cachedBackground = QPixmap(static_cast<int>(w * dpr), static_cast<int>(h * dpr));
     m_cachedBackground.setDevicePixelRatio(dpr);
-    m_cachedBackground.fill(QColor(11, 14, 20));
+    m_cachedBackground.fill(light ? QColor(250, 252, 255) : QColor(11, 14, 20));
 
     QPainter p(&m_cachedBackground);
     p.setRenderHint(QPainter::Antialiasing, false);
 
     // 1. Minimap background & full overview waveform
-    p.fillRect(QRect(0, 0, w, kMinimapH), QColor(9, 12, 17));
-    p.setPen(QColor(30, 38, 52));
+    p.fillRect(QRect(0, 0, w, kMinimapH), light ? QColor(237, 242, 249) : QColor(9, 12, 17));
+    p.setPen(light ? QColor(208, 218, 231) : QColor(30, 38, 52));
     p.drawLine(0, kMinimapH - 1, w, kMinimapH - 1);
 
     if (m_hasAudio && !m_peaks.empty()) {
         const qreal miniMid = kMinimapH * 0.5;
         const qreal miniAmp = (kMinimapH - 4) * 0.5;
         const int totalPeaks = static_cast<int>(m_peaks.size());
-        p.setPen(QColor(56, 139, 189, 170));
+        p.setPen(light ? QColor(2, 132, 199, 155) : QColor(56, 139, 189, 170));
 
         for (int px = 0; px < w; ++px) {
             const int i0 = static_cast<int>((static_cast<double>(px) / w) * totalPeaks);
@@ -401,8 +403,8 @@ void WaveformWidget::rebuildStaticCache() {
     }
 
     // 2. Time ruler
-    p.fillRect(QRect(0, kMinimapH, w, kRulerH), QColor(17, 22, 32));
-    p.setPen(QColor(34, 42, 58));
+    p.fillRect(QRect(0, kMinimapH, w, kRulerH), light ? QColor(244, 247, 252) : QColor(17, 22, 32));
+    p.setPen(light ? QColor(213, 222, 233) : QColor(34, 42, 58));
     p.drawLine(0, kTopHeadersH - 1, w, kTopHeadersH - 1);
 
     if (m_hasMedia) {
@@ -418,12 +420,12 @@ void WaveformWidget::rebuildStaticCache() {
             if (t < m_viewStartSec - tickStep * 0.1) continue;
             const int x = static_cast<int>(std::llround(timeToX(t)));
             if (x < 0 || x > w) continue;
-            p.setPen(QColor(70, 82, 102));
+            p.setPen(light ? QColor(148, 163, 184) : QColor(70, 82, 102));
             p.drawLine(x, kTopHeadersH - 6, x, kTopHeadersH - 1);
-            p.setPen(QColor(28, 34, 46));
+            p.setPen(light ? QColor(231, 237, 245) : QColor(28, 34, 46));
             p.drawLine(x, kTopHeadersH, x, h);
 
-            p.setPen(QColor(148, 163, 184));
+            p.setPen(light ? QColor(71, 85, 105) : QColor(148, 163, 184));
             QString label;
             if (tickStep < 1.0) {
                 label = (effectiveDurationSec() >= 3600.0) ? formatTimeMs(t) : formatTimeMs(t).mid(3);
@@ -437,13 +439,13 @@ void WaveformWidget::rebuildStaticCache() {
     // 2.5 Optional Subtitle Track lane & Segment Track lane
     const int bodyTop = timelineBodyTop();
     if (!m_subtitles.empty()) {
-        p.fillRect(QRect(0, kTopHeadersH, w, kSubtitleLaneH), QColor(14, 18, 28));
-        p.setPen(QColor(36, 45, 64));
+        p.fillRect(QRect(0, kTopHeadersH, w, kSubtitleLaneH), light ? QColor(245, 243, 255) : QColor(14, 18, 28));
+        p.setPen(light ? QColor(221, 214, 254) : QColor(36, 45, 64));
         p.drawLine(0, segmentLaneTop() - 1, w, segmentLaneTop() - 1);
     }
     if (!m_markers.empty()) {
-        p.fillRect(QRect(0, segmentLaneTop(), w, kSegmentLaneH), QColor(12, 16, 25));
-        p.setPen(QColor(36, 45, 64));
+        p.fillRect(QRect(0, segmentLaneTop(), w, kSegmentLaneH), light ? QColor(240, 253, 250) : QColor(12, 16, 25));
+        p.setPen(light ? QColor(204, 251, 241) : QColor(36, 45, 64));
         p.drawLine(0, bodyTop - 1, w, bodyTop - 1);
     }
 
@@ -470,15 +472,15 @@ void WaveformWidget::rebuildStaticCache() {
             const qreal midR = topY + halfH + halfH * 0.5;
             const qreal amp = std::max(4.0, (halfH - 8) * 0.5);
 
-            p.setPen(QColor(24, 31, 44));
+            p.setPen(light ? QColor(235, 241, 248) : QColor(24, 31, 44));
             p.drawLine(0, static_cast<int>(midL - amp * 0.5), w, static_cast<int>(midL - amp * 0.5));
             p.drawLine(0, static_cast<int>(midL + amp * 0.5), w, static_cast<int>(midL + amp * 0.5));
             p.drawLine(0, static_cast<int>(midR - amp * 0.5), w, static_cast<int>(midR - amp * 0.5));
             p.drawLine(0, static_cast<int>(midR + amp * 0.5), w, static_cast<int>(midR + amp * 0.5));
-            p.setPen(QColor(36, 46, 64));
+            p.setPen(light ? QColor(215, 224, 236) : QColor(36, 46, 64));
             p.drawLine(0, static_cast<int>(midL), w, static_cast<int>(midL));
             p.drawLine(0, static_cast<int>(midR), w, static_cast<int>(midR));
-            p.setPen(QColor(42, 52, 72));
+            p.setPen(light ? QColor(203, 213, 225) : QColor(42, 52, 72));
             p.drawLine(0, topY + halfH, w, topY + halfH);
 
             if (!data.empty()) {
@@ -514,10 +516,10 @@ void WaveformWidget::rebuildStaticCache() {
             p.setFont(chFont);
             auto drawChBadge = [&](int bx, int by, const QString& ch) {
                 const QRect badgeRect(bx, by, 16, 15);
-                p.fillRect(badgeRect, QColor(20, 27, 40, 220));
-                p.setPen(QColor(46, 58, 80));
+                p.fillRect(badgeRect, light ? QColor(255, 255, 255, 230) : QColor(20, 27, 40, 220));
+                p.setPen(light ? QColor(186, 200, 218) : QColor(46, 58, 80));
                 p.drawRect(badgeRect);
-                p.setPen(QColor(148, 163, 184));
+                p.setPen(light ? QColor(51, 65, 85) : QColor(148, 163, 184));
                 p.drawText(badgeRect, Qt::AlignCenter, ch);
             };
             drawChBadge(6, topY + 4, QStringLiteral("L"));
@@ -525,7 +527,7 @@ void WaveformWidget::rebuildStaticCache() {
         } else {
             const qreal midY = topY + bandH * 0.5;
             const qreal amp = std::max(4.0, (bandH - 12) * 0.5);
-            p.setPen(QColor(34, 42, 56));
+            p.setPen(light ? QColor(215, 224, 236) : QColor(34, 42, 56));
             p.drawLine(0, static_cast<int>(midY), w, static_cast<int>(midY));
 
             if (!data.empty()) {
@@ -556,26 +558,33 @@ void WaveformWidget::rebuildStaticCache() {
     if (m_hasAudio) {
         const bool useStereo = m_stereoMode && (m_channels == 2);
         drawWaveformBand(bodyTop, primaryH, m_peaks, m_durationSec,
-                         QColor(14, 116, 168), QColor(56, 189, 248), useStereo);
+                         light ? QColor(2, 132, 199) : QColor(14, 116, 168),
+                         light ? QColor(56, 189, 248) : QColor(56, 189, 248),
+                         useStereo);
     } else {
-        p.setPen(QColor(34, 42, 56));
+        p.setPen(light ? QColor(213, 222, 233) : QColor(34, 42, 56));
         p.drawLine(0, bodyTop + primaryH / 2, w, bodyTop + primaryH / 2);
     }
 
     if (hasRef) {
-        p.fillRect(QRect(0, refTop, w, refH), QColor(14, 21, 28));
-        p.setPen(QColor(52, 65, 84));
+        p.fillRect(QRect(0, refTop, w, refH), light ? QColor(240, 253, 250) : QColor(14, 21, 28));
+        p.setPen(light ? QColor(153, 246, 228) : QColor(52, 65, 84));
         p.drawLine(0, refTop, w, refTop);
         drawWaveformBand(refTop, refH, m_refPeaks, m_refDurationSec,
-                         QColor(15, 118, 110), QColor(45, 212, 191), false);
+                         QColor(13, 148, 136), QColor(45, 212, 191), false);
         QFont f = p.font();
         f.setPointSize(8);
         p.setFont(f);
-        p.setPen(QColor(94, 234, 212, 210));
+        p.setPen(light ? QColor(15, 118, 110) : QColor(94, 234, 212, 210));
         p.drawText(8, refTop + 14, QStringLiteral("对比/配音音轨: %1").arg(m_refLabel));
     }
 
     m_cacheDirty = false;
+}
+
+void WaveformWidget::refreshTheme() {
+    m_cacheDirty = true;
+    update();
 }
 
 void WaveformWidget::paintEvent(QPaintEvent* /*event*/) {
@@ -588,31 +597,33 @@ void WaveformWidget::paintEvent(QPaintEvent* /*event*/) {
 
     const int w = width();
     const int h = height();
+    const bool light = mm::theme::isLight();
 
     // Zoom viewport indicator in Minimap
     if (m_hasMedia) {
         const qreal x0 = minimapTimeToX(m_viewStartSec);
         const qreal x1 = minimapTimeToX(m_viewStartSec + viewDurationSec());
         const qreal boxW = std::max(6.0, x1 - x0);
-        p.fillRect(QRectF(x0, 1, boxW, kMinimapH - 3), QColor(56, 189, 248, 45));
-        p.setPen(QColor(56, 189, 248, 200));
+        p.fillRect(QRectF(x0, 1, boxW, kMinimapH - 3),
+                   light ? QColor(14, 165, 233, 42) : QColor(56, 189, 248, 45));
+        p.setPen(light ? QColor(2, 132, 199, 210) : QColor(56, 189, 248, 200));
         p.drawRect(QRectF(x0, 1, boxW, kMinimapH - 3));
         // Edge handles on minimap box
-        p.fillRect(QRectF(x0, 1, 3.0, kMinimapH - 2), QColor(125, 211, 252));
-        p.fillRect(QRectF(x0 + boxW - 3.0, 1, 3.0, kMinimapH - 2), QColor(125, 211, 252));
+        p.fillRect(QRectF(x0, 1, 3.0, kMinimapH - 2), light ? QColor(2, 132, 199) : QColor(125, 211, 252));
+        p.fillRect(QRectF(x0 + boxW - 3.0, 1, 3.0, kMinimapH - 2), light ? QColor(2, 132, 199) : QColor(125, 211, 252));
     }
 
     const int bodyTop = timelineBodyTop();
 
     if (!m_hasMedia) {
-        p.setPen(QColor(115, 128, 148));
+        p.setPen(light ? QColor(100, 116, 139) : QColor(115, 128, 148));
         p.drawText(QRect(0, bodyTop, w, h - bodyTop), Qt::AlignCenter,
                    QStringLiteral("导入视频或音频文件后，此处将显示高精度双声道声波（支持缩放、定位、字幕联动与多段去静音）"));
         return;
     }
 
     if (!m_statusText.isEmpty()) {
-        p.setPen(QColor(148, 163, 184));
+        p.setPen(light ? QColor(71, 85, 105) : QColor(148, 163, 184));
         if (!m_hasAudio) {
             p.drawText(QRect(0, bodyTop, w, h - bodyTop), Qt::AlignCenter, m_statusText);
         } else {
@@ -636,14 +647,20 @@ void WaveformWidget::paintEvent(QPaintEvent* /*event*/) {
             const qreal blockW = std::max<qreal>(4.0, right - left);
             const bool active = (m_playheadSec >= sub.startSec && m_playheadSec <= sub.endSec);
             const QRectF subRect(left, kTopHeadersH + 2.5, blockW, kSubtitleLaneH - 5.0);
-            p.setBrush(active ? QColor(79, 70, 229, 210) : QColor(30, 58, 138, 115));
-            p.setPen(QPen(active ? QColor(165, 180, 252) : QColor(59, 130, 246, 150), 1.0));
+            if (light) {
+                p.setBrush(active ? QColor(109, 40, 217, 225) : QColor(221, 214, 254, 190));
+                p.setPen(QPen(active ? QColor(76, 29, 149) : QColor(139, 92, 246, 180), 1.0));
+            } else {
+                p.setBrush(active ? QColor(79, 70, 229, 210) : QColor(30, 58, 138, 115));
+                p.setPen(QPen(active ? QColor(165, 180, 252) : QColor(59, 130, 246, 150), 1.0));
+            }
             p.drawRoundedRect(subRect, 4.0, 4.0);
             if (blockW > 20.0) {
                 const QString cleanText = sub.text.simplified();
                 const QString elided = p.fontMetrics().elidedText(cleanText, Qt::ElideRight,
                                                                   static_cast<int>(blockW) - 10);
-                p.setPen(active ? QColor(255, 255, 255) : QColor(219, 234, 254));
+                p.setPen(active ? QColor(255, 255, 255)
+                                : (light ? QColor(76, 29, 149) : QColor(219, 234, 254)));
                 p.drawText(subRect.adjusted(6.0, 0.0, -5.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft, elided);
             }
         }
@@ -666,8 +683,8 @@ void WaveformWidget::paintEvent(QPaintEvent* /*event*/) {
             const qreal gx1 = std::min<qreal>(w, timeToX(gEnd));
             if (gx1 <= gx0) return;
             const QRectF gr(gx0, bodyTop, gx1 - gx0, h - bodyTop);
-            p.fillRect(gr, QColor(8, 12, 20, 145));
-            p.fillRect(gr, QBrush(QColor(148, 163, 184, 38), Qt::BDiagPattern));
+            p.fillRect(gr, light ? QColor(203, 213, 225, 115) : QColor(8, 12, 20, 145));
+            p.fillRect(gr, QBrush(light ? QColor(100, 116, 139, 45) : QColor(148, 163, 184, 38), Qt::BDiagPattern));
         };
         double cursor = 0.0;
         for (const auto& [ks, ke] : kept) {
@@ -820,10 +837,11 @@ void WaveformWidget::paintEvent(QPaintEvent* /*event*/) {
         const QString tipElided = p.fontMetrics().elidedText(tip, Qt::ElideRight, boxW - 10);
         const qreal bx = std::clamp(m_hoverPos.x() + 10.0, 4.0, static_cast<qreal>(std::max(4, w - boxW - 4)));
         const qreal by = bodyTop + 4.0;
-        p.fillRect(QRectF(bx, by, boxW, boxH), QColor(15, 23, 42, 225));
-        p.setPen(QColor(71, 85, 105));
+        p.fillRect(QRectF(bx, by, boxW, boxH),
+                   light ? QColor(255, 255, 255, 242) : QColor(15, 23, 42, 225));
+        p.setPen(light ? QColor(148, 163, 184) : QColor(71, 85, 105));
         p.drawRect(QRectF(bx, by, boxW, boxH));
-        p.setPen(QColor(226, 232, 240));
+        p.setPen(light ? QColor(15, 23, 42) : QColor(226, 232, 240));
         p.drawText(QRectF(bx + 4, by, boxW - 8, boxH), Qt::AlignCenter, tipElided);
     }
 }
@@ -972,14 +990,37 @@ void WaveformWidget::mousePressEvent(QMouseEvent* event) {
     }
 
     if (!m_subtitles.empty() && m_pressPos.y() >= kTopHeadersH && m_pressPos.y() < segmentLaneTop()) {
-        const double clickSec = xToTime(m_pressPos.x());
-        m_dragMode = DragMode::ScrubRuler;
-        for (const auto& sub : m_subtitles) {
-            if (clickSec >= sub.startSec && clickSec <= sub.endSec) {
-                emit seekRequested(sub.startSec);
+        for (int i = 0; i < static_cast<int>(m_subtitles.size()); ++i) {
+            const auto& sub = m_subtitles[static_cast<std::size_t>(i)];
+            const qreal ssx = timeToX(sub.startSec);
+            const qreal sex = timeToX(sub.endSec);
+            if (std::abs(m_pressPos.x() - ssx) <= 6.0) {
+                m_dragMode = DragMode::ResizeSubtitleStart;
+                m_dragSubtitleIndex = i;
+                m_preDragSubtitles = m_subtitles;
+                return;
+            }
+            if (std::abs(m_pressPos.x() - sex) <= 6.0) {
+                m_dragMode = DragMode::ResizeSubtitleEnd;
+                m_dragSubtitleIndex = i;
+                m_preDragSubtitles = m_subtitles;
                 return;
             }
         }
+        const double clickSec = xToTime(m_pressPos.x());
+        for (int i = 0; i < static_cast<int>(m_subtitles.size()); ++i) {
+            const auto& sub = m_subtitles[static_cast<std::size_t>(i)];
+            if (clickSec >= sub.startSec && clickSec <= sub.endSec) {
+                m_dragMode = DragMode::MoveSubtitle;
+                m_dragSubtitleIndex = i;
+                m_preDragSubtitles = m_subtitles;
+                m_dragAnchorSec = clickSec;
+                m_dragSubInitialStart = sub.startSec;
+                m_dragSubInitialEnd = sub.endSec;
+                return;
+            }
+        }
+        m_dragMode = DragMode::ScrubRuler;
         emit seekRequested(clickSec);
         return;
     }
@@ -1088,6 +1129,21 @@ void WaveformWidget::mouseMoveEvent(QMouseEvent* event) {
             } else {
                 setCursor(Qt::OpenHandCursor);
             }
+        } else if (!m_subtitles.empty() && pos.y() >= kTopHeadersH && pos.y() < segmentLaneTop()) {
+            bool onEdge = false;
+            bool insideSub = false;
+            const double hoverSec = xToTime(pos.x());
+            for (const auto& sub : m_subtitles) {
+                if (std::abs(pos.x() - timeToX(sub.startSec)) <= 6.0 ||
+                    std::abs(pos.x() - timeToX(sub.endSec)) <= 6.0) {
+                    onEdge = true;
+                    break;
+                }
+                if (hoverSec >= sub.startSec && hoverSec <= sub.endSec) {
+                    insideSub = true;
+                }
+            }
+            setCursor(onEdge ? Qt::SizeHorCursor : (insideSub ? Qt::OpenHandCursor : Qt::PointingHandCursor));
         } else if (pos.y() <= timelineBodyTop() || std::abs(pos.x() - timeToX(m_playheadSec)) <= 10.0) {
             setCursor(Qt::PointingHandCursor);
         } else if (m_hasAudio && m_clip.enabled && m_clip.endSec > m_clip.startSec &&
@@ -1167,16 +1223,54 @@ void WaveformWidget::mouseMoveEvent(QMouseEvent* event) {
     } else if (m_dragMode == DragMode::ResizeMarkerStart &&
                m_dragMarkerIndex >= 0 && m_dragMarkerIndex < static_cast<int>(m_markers.size())) {
         auto& seg = m_markers[static_cast<std::size_t>(m_dragMarkerIndex)];
+        const double minAllowed = (m_dragMarkerIndex > 0)
+            ? m_markers[static_cast<std::size_t>(m_dragMarkerIndex - 1)].endSec
+            : 0.0;
         const double curr = std::min(xToTime(pos.x()), seg.endSec - 0.05);
-        seg.startSec = std::max(0.0, curr);
+        seg.startSec = std::max(minAllowed, curr);
         emit markersChanged(m_markers);
         update();
     } else if (m_dragMode == DragMode::ResizeMarkerEnd &&
                m_dragMarkerIndex >= 0 && m_dragMarkerIndex < static_cast<int>(m_markers.size())) {
         auto& seg = m_markers[static_cast<std::size_t>(m_dragMarkerIndex)];
+        const double maxAllowed = (m_dragMarkerIndex + 1 < static_cast<int>(m_markers.size()))
+            ? m_markers[static_cast<std::size_t>(m_dragMarkerIndex + 1)].startSec
+            : effectiveDurationSec();
         const double curr = std::max(xToTime(pos.x()), seg.startSec + 0.05);
-        seg.endSec = std::min(effectiveDurationSec(), curr);
+        seg.endSec = std::min(maxAllowed, curr);
         emit markersChanged(m_markers);
+        update();
+    } else if (m_dragMode == DragMode::ResizeSubtitleStart &&
+               m_dragSubtitleIndex >= 0 && m_dragSubtitleIndex < static_cast<int>(m_subtitles.size())) {
+        auto& sub = m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex)];
+        const double minAllowed = (m_dragSubtitleIndex > 0)
+            ? m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex - 1)].endSec
+            : 0.0;
+        sub.startSec = std::clamp(xToTime(pos.x()), minAllowed, std::max(minAllowed, sub.endSec - 0.10));
+        update();
+    } else if (m_dragMode == DragMode::ResizeSubtitleEnd &&
+               m_dragSubtitleIndex >= 0 && m_dragSubtitleIndex < static_cast<int>(m_subtitles.size())) {
+        auto& sub = m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex)];
+        const double maxAllowed = (m_dragSubtitleIndex + 1 < static_cast<int>(m_subtitles.size()))
+            ? m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex + 1)].startSec
+            : effectiveDurationSec();
+        sub.endSec = std::clamp(xToTime(pos.x()), std::min(maxAllowed, sub.startSec + 0.10), maxAllowed);
+        update();
+    } else if (m_dragMode == DragMode::MoveSubtitle && m_dragMoved &&
+               m_dragSubtitleIndex >= 0 && m_dragSubtitleIndex < static_cast<int>(m_subtitles.size())) {
+        auto& sub = m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex)];
+        const double span = std::max(0.10, m_dragSubInitialEnd - m_dragSubInitialStart);
+        const double minAllowed = (m_dragSubtitleIndex > 0)
+            ? m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex - 1)].endSec
+            : 0.0;
+        const double maxAllowed = (m_dragSubtitleIndex + 1 < static_cast<int>(m_subtitles.size()))
+            ? m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex + 1)].startSec
+            : effectiveDurationSec();
+        const double delta = xToTime(pos.x()) - m_dragAnchorSec;
+        const double maxStart = std::max(minAllowed, maxAllowed - span);
+        const double newStart = std::clamp(m_dragSubInitialStart + delta, minAllowed, maxStart);
+        sub.startSec = newStart;
+        sub.endSec = std::min(maxAllowed, newStart + span);
         update();
     }
 }
@@ -1213,6 +1307,16 @@ void WaveformWidget::mouseReleaseEvent(QMouseEvent* event) {
         }
         m_dragMarkerIndex = -1;
         m_preDragMarkers.clear();
+    } else if (m_dragMode == DragMode::ResizeSubtitleStart ||
+               m_dragMode == DragMode::ResizeSubtitleEnd ||
+               m_dragMode == DragMode::MoveSubtitle) {
+        if (m_dragMoved && !m_preDragSubtitles.empty()) {
+            emit subtitlesEditedFromDrag(m_preDragSubtitles, m_subtitles);
+        } else if (m_dragSubtitleIndex >= 0 && m_dragSubtitleIndex < static_cast<int>(m_subtitles.size())) {
+            emit seekRequested(m_subtitles[static_cast<std::size_t>(m_dragSubtitleIndex)].startSec);
+        }
+        m_dragSubtitleIndex = -1;
+        m_preDragSubtitles.clear();
     } else if (m_dragMode == DragMode::CreateClip ||
                m_dragMode == DragMode::ResizeClipStart ||
                m_dragMode == DragMode::ResizeClipEnd) {

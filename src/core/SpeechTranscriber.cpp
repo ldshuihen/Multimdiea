@@ -2,11 +2,14 @@
 #include "AppLogger.hpp"
 #include "FFmpegRAII.hpp"
 
+#include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QTextStream>
 #include <QThread>
@@ -540,32 +543,56 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
     cancel();
     m_cancelFlag = std::make_shared<std::atomic_bool>(false);
     auto cancelFlag = m_cancelFlag;
+    QPointer<SpeechTranscriber> self(this);
 
-    QThreadPool::globalInstance()->start([this, asset, audioIndex, modelPath, language, cancelFlag]() {
+    auto emitProgressSafe = [self](int pct, const QString& text) {
+        if (!self || !QCoreApplication::instance()) return;
+        QMetaObject::invokeMethod(self, [self, pct, text]() {
+            if (self) emit self->progressChanged(pct, text);
+        }, Qt::QueuedConnection);
+    };
+    auto emitSegmentSafe = [self](const SubtitleSegment& seg) {
+        if (!self || !QCoreApplication::instance()) return;
+        QMetaObject::invokeMethod(self, [self, seg]() {
+            if (self) emit self->segmentRecognized(seg);
+        }, Qt::QueuedConnection);
+    };
+    auto emitFinishedSafe = [self](bool ok, std::vector<SubtitleSegment> segs, const QString& err) {
+        if (!self || !QCoreApplication::instance()) return;
+        QMetaObject::invokeMethod(self, [self, ok, segs = std::move(segs), err]() {
+            if (self) emit self->finished(ok, segs, err);
+        }, Qt::QueuedConnection);
+    };
+
+    QThreadPool::globalInstance()->start([self, emitProgressSafe, emitSegmentSafe, emitFinishedSafe,
+                                          asset, audioIndex, modelPath, language, cancelFlag]() {
+        if (cancelFlag->load(std::memory_order_relaxed) || !self) {
+            return;
+        }
         if (!asset.hasAudio || audioIndex < 0 || audioIndex >= static_cast<int>(asset.audioTracks.size())) {
-            emit finished(false, {}, QStringLiteral("当前文件没有可识别的音轨"));
+            emitFinishedSafe(false, {}, QStringLiteral("当前文件没有可识别的音轨"));
             return;
         }
         if (modelPath.isEmpty() || !QFileInfo::exists(modelPath)) {
-            emit finished(false, {}, QStringLiteral("未找到 Whisper 模型文件（.bin），请在「设置」中选择有效模型路径"));
+            emitFinishedSafe(false, {}, QStringLiteral("未找到 Whisper 模型文件（.bin），请在「设置」中选择有效模型路径"));
             return;
         }
 
-        emit progressChanged(5, QStringLiteral("正在解码音频为 16kHz 采样流..."));
+        emitProgressSafe(5, QStringLiteral("正在解码音频为 16kHz 采样流..."));
         std::vector<float> pcm16k;
         QString decodeErr;
         const int streamIdx = asset.audioTracks[static_cast<std::size_t>(audioIndex)].streamIndex;
         if (!decodeTo16kMonoFloat(asset.filePath, streamIdx, *cancelFlag, pcm16k, decodeErr)) {
-            emit finished(false, {}, decodeErr.isEmpty() ? QStringLiteral("解码音频失败") : decodeErr);
+            emitFinishedSafe(false, {}, decodeErr.isEmpty() ? QStringLiteral("解码音频失败") : decodeErr);
             return;
         }
 
-        emit progressChanged(15, QStringLiteral("正在加载本地 Whisper 推理模型..."));
+        emitProgressSafe(15, QStringLiteral("正在加载本地 Whisper 推理模型..."));
         whisper_context_params cparams = whisper_context_default_params();
         const QByteArray modelUtf8 = modelPath.toUtf8();
         whisper_context* ctx = whisper_init_from_file_with_params(modelUtf8.constData(), cparams);
         if (!ctx) {
-            emit finished(false, {}, QStringLiteral("加载 Whisper 模型失败，请确认模型文件为有效的 GGML .bin 格式"));
+            emitFinishedSafe(false, {}, QStringLiteral("加载 Whisper 模型失败，请确认模型文件为有效的 GGML .bin 格式"));
             return;
         }
 
@@ -575,10 +602,10 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
         } guard{ctx};
 
         struct CallbackData {
-            SpeechTranscriber* self;
+            QPointer<SpeechTranscriber> self;
             std::atomic_bool* cancelFlag;
             int nextIndex = 1;
-        } cbData{this, cancelFlag.get(), 1};
+        } cbData{self, cancelFlag.get(), 1};
 
         whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         wparams.n_threads = std::clamp(QThread::idealThreadCount(), 2, 8);
@@ -595,16 +622,25 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
 
         wparams.progress_callback = [](whisper_context*, whisper_state*, int progress, void* user_data) {
             auto* data = static_cast<CallbackData*>(user_data);
+            if (data->cancelFlag->load(std::memory_order_relaxed) || !data->self || !QCoreApplication::instance()) {
+                return;
+            }
             const int mapped = 20 + static_cast<int>(progress * 0.78);
-            emit data->self->progressChanged(std::clamp(mapped, 20, 99),
-                                             QStringLiteral("正在本地 AI 语音识别 (%1%)...").arg(progress));
+            const QPointer<SpeechTranscriber> target = data->self;
+            const QString msg = QStringLiteral("正在本地 AI 语音识别 (%1%)...").arg(progress);
+            QMetaObject::invokeMethod(target, [target, mapped, msg]() {
+                if (target) emit target->progressChanged(std::clamp(mapped, 20, 99), msg);
+            }, Qt::QueuedConnection);
         };
         wparams.abort_callback = [](void* user_data) -> bool {
             auto* data = static_cast<CallbackData*>(user_data);
-            return data->cancelFlag->load(std::memory_order_relaxed);
+            return data->cancelFlag->load(std::memory_order_relaxed) || !data->self;
         };
         wparams.new_segment_callback = [](whisper_context* c, whisper_state*, int n_new, void* user_data) {
             auto* data = static_cast<CallbackData*>(user_data);
+            if (data->cancelFlag->load(std::memory_order_relaxed) || !data->self || !QCoreApplication::instance()) {
+                return;
+            }
             const int total = whisper_full_n_segments(c);
             const int start = std::max(0, total - n_new);
             for (int i = start; i < total; ++i) {
@@ -615,7 +651,10 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
                 const char* rawTxt = whisper_full_get_segment_text(c, i);
                 seg.text = rawTxt ? QString::fromUtf8(rawTxt).trimmed() : QString();
                 if (!seg.text.isEmpty()) {
-                    emit data->self->segmentRecognized(seg);
+                    const QPointer<SpeechTranscriber> target = data->self;
+                    QMetaObject::invokeMethod(target, [target, seg]() {
+                        if (target) emit target->segmentRecognized(seg);
+                    }, Qt::QueuedConnection);
                 }
             }
         };
@@ -623,14 +662,14 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
         wparams.abort_callback_user_data = &cbData;
         wparams.new_segment_callback_user_data = &cbData;
 
-        emit progressChanged(20, QStringLiteral("开始语音识别推理..."));
+        emitProgressSafe(20, QStringLiteral("开始语音识别推理..."));
         const int rc = whisper_full(ctx, wparams, pcm16k.data(), static_cast<int>(pcm16k.size()));
-        if (cancelFlag->load(std::memory_order_relaxed)) {
-            emit finished(false, {}, QStringLiteral("语音识别已取消"));
+        if (cancelFlag->load(std::memory_order_relaxed) || !self) {
+            emitFinishedSafe(false, {}, QStringLiteral("语音识别已取消"));
             return;
         }
         if (rc != 0) {
-            emit finished(false, {}, QStringLiteral("Whisper 推理失败 (code=%1)").arg(rc));
+            emitFinishedSafe(false, {}, QStringLiteral("Whisper 推理失败 (code=%1)").arg(rc));
             return;
         }
 
@@ -650,8 +689,8 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
         }
 
         MM_LOG_INFO("Whisper", QStringLiteral("Transcribed %1 segments for %2").arg(segments.size()).arg(asset.fileName));
-        emit progressChanged(100, QStringLiteral("语音识别完成（共 %1 条字幕）").arg(segments.size()));
-        emit finished(true, segments, QString());
+        emitProgressSafe(100, QStringLiteral("语音识别完成（共 %1 条字幕）").arg(segments.size()));
+        emitFinishedSafe(true, std::move(segments), QString());
     });
 }
 

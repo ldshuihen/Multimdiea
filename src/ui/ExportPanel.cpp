@@ -1,5 +1,6 @@
 #include "ExportPanel.hpp"
 #include "SubtitleStyleUiHelper.hpp"
+#include "ThemePalette.hpp"
 #include "core/AppSettings.hpp"
 #include "core/MediaProbe.hpp"
 
@@ -9,8 +10,11 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QMetaObject>
+#include <QPointer>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QThreadPool>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -29,10 +33,11 @@ ExportPanel::ExportPanel(QWidget* parent)
     scrollArea->setWidgetResizable(true);
     scrollArea->setFrameShape(QFrame::NoFrame);
     scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scrollArea->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
+    scrollArea->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
 
     auto* contentWidget = new QWidget(scrollArea);
-    contentWidget->setStyleSheet(QStringLiteral("background: transparent;"));
+    contentWidget->setObjectName(QStringLiteral("exportScrollInner"));
+    contentWidget->setStyleSheet(QStringLiteral("#exportScrollInner { background: transparent; }"));
     auto* root = new QVBoxLayout(contentWidget);
     root->setContentsMargins(2, 2, 10, 2);
     root->setSpacing(8);
@@ -46,6 +51,9 @@ ExportPanel::ExportPanel(QWidget* parent)
     m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoMute), static_cast<int>(ExportMode::VideoMute));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoMuxAudio), static_cast<int>(ExportMode::VideoMuxAudio));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoBurnSubtitles), static_cast<int>(ExportMode::VideoBurnSubtitles));
+    m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoSoftSubtitles), static_cast<int>(ExportMode::VideoSoftSubtitles));
+    m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoTranscodeTransform), static_cast<int>(ExportMode::VideoTranscodeTransform));
+    m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoToGif), static_cast<int>(ExportMode::VideoToGif));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::ConcatKeepAudio), static_cast<int>(ExportMode::ConcatKeepAudio));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::ConcatKeepVideo), static_cast<int>(ExportMode::ConcatKeepVideo));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::SpliceFilesAudio), static_cast<int>(ExportMode::SpliceFilesAudio));
@@ -53,12 +61,13 @@ ExportPanel::ExportPanel(QWidget* parent)
     modeForm->addRow(QStringLiteral("导出类型:"), m_comboMode);
     root->addWidget(modeGroup);
 
-    // 1. Audio encoding parameters group
-    m_encGroup = new QGroupBox(QStringLiteral("音频编码参数"), contentWidget);
-    auto* encForm = new QFormLayout(m_encGroup);
+    // 1. Audio encoding parameters drawer
+    m_encGroup = new CollapsibleSection(QStringLiteral("音频编码参数"), true, contentWidget);
+    QWidget* encBody = m_encGroup->bodyWidget();
+    auto* encForm = new QFormLayout();
     encForm->setSpacing(6);
 
-    m_comboFormat = new QComboBox(m_encGroup);
+    m_comboFormat = new QComboBox(encBody);
     m_comboFormat->addItem(formatDisplayName(AudioOutputFormat::MP3), static_cast<int>(AudioOutputFormat::MP3));
     m_comboFormat->addItem(formatDisplayName(AudioOutputFormat::WAV), static_cast<int>(AudioOutputFormat::WAV));
     m_comboFormat->addItem(formatDisplayName(AudioOutputFormat::AAC), static_cast<int>(AudioOutputFormat::AAC));
@@ -67,10 +76,10 @@ ExportPanel::ExportPanel(QWidget* parent)
     m_comboFormat->addItem(formatDisplayName(AudioOutputFormat::OPUS), static_cast<int>(AudioOutputFormat::OPUS));
     encForm->addRow(QStringLiteral("目标格式:"), m_comboFormat);
 
-    m_comboTrack = new QComboBox(m_encGroup);
+    m_comboTrack = new QComboBox(encBody);
     encForm->addRow(QStringLiteral("音轨选择:"), m_comboTrack);
 
-    m_comboBitrate = new QComboBox(m_encGroup);
+    m_comboBitrate = new QComboBox(encBody);
     m_comboBitrate->addItem(QStringLiteral("128 kbps"), 128);
     m_comboBitrate->addItem(QStringLiteral("192 kbps"), 192);
     m_comboBitrate->addItem(QStringLiteral("256 kbps"), 256);
@@ -78,43 +87,44 @@ ExportPanel::ExportPanel(QWidget* parent)
     m_comboBitrate->setCurrentIndex(3);
     encForm->addRow(QStringLiteral("比特率:"), m_comboBitrate);
 
-    m_comboWavDepth = new QComboBox(m_encGroup);
+    m_comboWavDepth = new QComboBox(encBody);
     m_comboWavDepth->addItem(QStringLiteral("16-bit PCM"), 16);
     m_comboWavDepth->addItem(QStringLiteral("24-bit PCM"), 24);
     encForm->addRow(QStringLiteral("WAV 位深:"), m_comboWavDepth);
 
-    m_comboSampleRate = new QComboBox(m_encGroup);
+    m_comboSampleRate = new QComboBox(encBody);
     m_comboSampleRate->addItem(QStringLiteral("保持原样"), 0);
     m_comboSampleRate->addItem(QStringLiteral("44100 Hz"), 44100);
     m_comboSampleRate->addItem(QStringLiteral("48000 Hz"), 48000);
     m_comboSampleRate->addItem(QStringLiteral("96000 Hz"), 96000);
     encForm->addRow(QStringLiteral("采样率:"), m_comboSampleRate);
 
-    m_comboChannels = new QComboBox(m_encGroup);
+    m_comboChannels = new QComboBox(encBody);
     m_comboChannels->addItem(QStringLiteral("保持原样"), 0);
     m_comboChannels->addItem(QStringLiteral("立体声 (2ch)"), 2);
     m_comboChannels->addItem(QStringLiteral("单声道 (1ch)"), 1);
     encForm->addRow(QStringLiteral("声道:"), m_comboChannels);
-
+    m_encGroup->bodyLayout()->addLayout(encForm);
     root->addWidget(m_encGroup);
 
-    // 2. Audio DSP filters group
-    m_dspGroup = new QGroupBox(QStringLiteral("音频滤镜与三段 EQ (支持实时试听)"), contentWidget);
-    auto* dspForm = new QFormLayout(m_dspGroup);
+    // 2. Audio DSP filters drawer (collapsed by default to reduce clutter)
+    m_dspGroup = new CollapsibleSection(QStringLiteral("音频滤镜与三段 EQ"), false, contentWidget);
+    QWidget* dspBody = m_dspGroup->bodyWidget();
+    auto* dspForm = new QFormLayout();
     dspForm->setSpacing(6);
 
-    m_checkLivePreview = new QCheckBox(QStringLiteral("实时试听滤镜 (所听即所得)"), m_dspGroup);
+    m_checkLivePreview = new QCheckBox(QStringLiteral("实时试听滤镜 (所听即所得)"), dspBody);
     m_checkLivePreview->setToolTip(QStringLiteral("开启后将实时把高通滤波、3段EQ、增益与人声降噪注入播放器试听"));
     dspForm->addRow(QString(), m_checkLivePreview);
 
-    m_spinVolumeDb = new QDoubleSpinBox(m_dspGroup);
+    m_spinVolumeDb = new QDoubleSpinBox(dspBody);
     m_spinVolumeDb->setRange(-24.0, 24.0);
     m_spinVolumeDb->setSingleStep(1.0);
     m_spinVolumeDb->setSuffix(QStringLiteral(" dB"));
     dspForm->addRow(QStringLiteral("音量增益:"), m_spinVolumeDb);
 
-    auto makeEqSpin = [this]() {
-        auto* sp = new QDoubleSpinBox(m_dspGroup);
+    auto makeEqSpin = [dspBody]() {
+        auto* sp = new QDoubleSpinBox(dspBody);
         sp->setRange(-12.0, 12.0);
         sp->setSingleStep(1.0);
         sp->setDecimals(1);
@@ -131,7 +141,7 @@ ExportPanel::ExportPanel(QWidget* parent)
     eqRow->addWidget(m_spinEqHighDb);
     dspForm->addRow(QStringLiteral("低/中/高 EQ:"), eqRow);
 
-    m_spinTempo = new QDoubleSpinBox(m_dspGroup);
+    m_spinTempo = new QDoubleSpinBox(dspBody);
     m_spinTempo->setRange(0.50, 2.00);
     m_spinTempo->setSingleStep(0.05);
     m_spinTempo->setValue(1.0);
@@ -139,22 +149,26 @@ ExportPanel::ExportPanel(QWidget* parent)
     dspForm->addRow(QStringLiteral("导出变速:"), m_spinTempo);
 
     auto* fadeRow = new QHBoxLayout();
-    m_spinFadeIn = new QDoubleSpinBox(m_dspGroup);
+    m_spinFadeIn = new QDoubleSpinBox(dspBody);
     m_spinFadeIn->setRange(0.0, 10.0);
     m_spinFadeIn->setSingleStep(0.2);
     m_spinFadeIn->setSuffix(QStringLiteral("s"));
-    m_spinFadeOut = new QDoubleSpinBox(m_dspGroup);
+    m_spinFadeOut = new QDoubleSpinBox(dspBody);
     m_spinFadeOut->setRange(0.0, 10.0);
     m_spinFadeOut->setSingleStep(0.2);
     m_spinFadeOut->setSuffix(QStringLiteral("s"));
     fadeRow->addWidget(m_spinFadeIn);
-    fadeRow->addWidget(new QLabel(QStringLiteral("/"), m_dspGroup));
+    fadeRow->addWidget(new QLabel(QStringLiteral("/"), dspBody));
     fadeRow->addWidget(m_spinFadeOut);
     dspForm->addRow(QStringLiteral("淡入 / 淡出:"), fadeRow);
 
-    m_checkHighpass = new QCheckBox(QStringLiteral("80Hz 低切去嗡嗡声 (highpass)"), m_dspGroup);
-    m_checkNormalize = new QCheckBox(QStringLiteral("响度标准化 (loudnorm)"), m_dspGroup);
-    m_comboLoudnessStd = new QComboBox(m_dspGroup);
+    m_checkHighpass = new QCheckBox(QStringLiteral("80Hz 低切去嗡嗡声 (highpass)"), dspBody);
+    m_checkNormalize = new QCheckBox(QStringLiteral("响度标准化 (loudnorm)"), dspBody);
+    m_checkTwoPassLoudnorm = new QCheckBox(QStringLiteral("启用两遍精确线性校准 (Two-Pass)"), dspBody);
+    m_checkTwoPassLoudnorm->setChecked(true);
+    m_checkTwoPassLoudnorm->setEnabled(false);
+    m_checkTwoPassLoudnorm->setToolTip(QStringLiteral("先扫描全轨响度，再以 linear=true 无动态压缩精准对齐目标 LUFS"));
+    m_comboLoudnessStd = new QComboBox(dspBody);
     for (LoudnessStandard stdKind : {
              LoudnessStandard::PodcastOrWebMinus16,
              LoudnessStandard::ShortVideoMinus14,
@@ -162,110 +176,184 @@ ExportPanel::ExportPanel(QWidget* parent)
         m_comboLoudnessStd->addItem(loudnessStandardDisplayName(stdKind), static_cast<int>(stdKind));
     }
     m_comboLoudnessStd->setEnabled(false);
-    m_checkDenoise = new QCheckBox(QStringLiteral("人声降噪 (afftdn)"), m_dspGroup);
+    m_checkDenoise = new QCheckBox(QStringLiteral("人声降噪 (afftdn)"), dspBody);
     dspForm->addRow(QString(), m_checkHighpass);
     dspForm->addRow(QString(), m_checkDenoise);
     dspForm->addRow(QString(), m_checkNormalize);
-    dspForm->addRow(QStringLiteral("响度标准预设:"), m_comboLoudnessStd);
-
+    dspForm->addRow(QString(), m_checkTwoPassLoudnorm);
+    dspForm->addRow(QStringLiteral("响度标准:"), m_comboLoudnessStd);
+    m_dspGroup->bodyLayout()->addLayout(dspForm);
     root->addWidget(m_dspGroup);
 
-    // 3. Video + External Audio Muxing group
-    m_muxGroup = new QGroupBox(QStringLiteral("音视频配音 / 混音设置"), contentWidget);
-    auto* muxLayout = new QVBoxLayout(m_muxGroup);
-    muxLayout->setSpacing(6);
+    // 2.5 Video Transform / Watermark / GIF drawer
+    m_videoGroup = new CollapsibleSection(QStringLiteral("视频画面 / 水印 / GIF 参数"), true, contentWidget);
+    QWidget* vidBody = m_videoGroup->bodyWidget();
+    auto* vidForm = new QFormLayout();
+    vidForm->setSpacing(6);
 
+    m_comboResolution = new QComboBox(vidBody);
+    m_comboResolution->addItem(QStringLiteral("保持原画分辨率"), QSize(0, 0));
+    m_comboResolution->addItem(QStringLiteral("4K UHD (3840×2160)"), QSize(3840, 2160));
+    m_comboResolution->addItem(QStringLiteral("1080p FHD (1920×1080)"), QSize(1920, 1080));
+    m_comboResolution->addItem(QStringLiteral("720p HD (1280×720)"), QSize(1280, 720));
+    m_comboResolution->addItem(QStringLiteral("竖屏短视频 (1080×1920)"), QSize(1080, 1920));
+    m_comboResolution->addItem(QStringLiteral("GIF / 标清宽 (640px 宽)"), QSize(640, 0));
+    m_comboResolution->addItem(QStringLiteral("GIF 轻量 (480px 宽)"), QSize(480, 0));
+    vidForm->addRow(QStringLiteral("分辨率:"), m_comboResolution);
+
+    m_comboFps = new QComboBox(vidBody);
+    m_comboFps->addItem(QStringLiteral("保持原帧率"), 0);
+    m_comboFps->addItem(QStringLiteral("60 fps (高流畅)"), 60);
+    m_comboFps->addItem(QStringLiteral("30 fps (标准)"), 30);
+    m_comboFps->addItem(QStringLiteral("24 fps (电影)"), 24);
+    m_comboFps->addItem(QStringLiteral("15 fps (GIF推荐)"), 15);
+    m_comboFps->addItem(QStringLiteral("12 fps (GIF紧凑)"), 12);
+    vidForm->addRow(QStringLiteral("帧率:"), m_comboFps);
+
+    auto* rotRow = new QHBoxLayout();
+    rotRow->setSpacing(4);
+    m_comboRotate = new QComboBox(vidBody);
+    m_comboRotate->addItem(QStringLiteral("不旋转 (0°)"), 0);
+    m_comboRotate->addItem(QStringLiteral("顺时针 90°"), 90);
+    m_comboRotate->addItem(QStringLiteral("旋转 180°"), 180);
+    m_comboRotate->addItem(QStringLiteral("逆时针 90° (270°)"), 270);
+    m_btnSyncRotate = new QPushButton(QStringLiteral("同步视口"), vidBody);
+    m_btnSyncRotate->setToolTip(QStringLiteral("同步上方视频监视视口当前预览旋转角度"));
+    rotRow->addWidget(m_comboRotate, 1);
+    rotRow->addWidget(m_btnSyncRotate);
+    vidForm->addRow(QStringLiteral("旋转方向:"), rotRow);
+
+    m_watermarkRowWidget = new QWidget(vidBody);
+    auto* wmForm = new QFormLayout(m_watermarkRowWidget);
+    wmForm->setContentsMargins(0, 2, 0, 0);
+    wmForm->setSpacing(5);
+    auto* wmFileRow = new QHBoxLayout();
+    m_editWatermarkPath = new QLineEdit(m_watermarkRowWidget);
+    m_editWatermarkPath->setPlaceholderText(QStringLiteral("可选 PNG 透明角标/水印..."));
+    m_btnBrowseWatermark = new QPushButton(QStringLiteral("选择"), m_watermarkRowWidget);
+    wmFileRow->addWidget(m_editWatermarkPath, 1);
+    wmFileRow->addWidget(m_btnBrowseWatermark);
+    wmForm->addRow(QStringLiteral("图片水印:"), wmFileRow);
+
+    auto* wmPosRow = new QHBoxLayout();
+    wmPosRow->setSpacing(4);
+    m_comboWatermarkCorner = new QComboBox(m_watermarkRowWidget);
+    m_comboWatermarkCorner->addItem(QStringLiteral("左上角"), 0);
+    m_comboWatermarkCorner->addItem(QStringLiteral("右上角"), 1);
+    m_comboWatermarkCorner->addItem(QStringLiteral("左下角"), 2);
+    m_comboWatermarkCorner->addItem(QStringLiteral("右下角"), 3);
+    m_comboWatermarkCorner->setCurrentIndex(1);
+    m_spinWatermarkOpacity = new QSpinBox(m_watermarkRowWidget);
+    m_spinWatermarkOpacity->setRange(10, 100);
+    m_spinWatermarkOpacity->setValue(85);
+    m_spinWatermarkOpacity->setSuffix(QStringLiteral("%"));
+    wmPosRow->addWidget(m_comboWatermarkCorner, 1);
+    wmPosRow->addWidget(m_spinWatermarkOpacity);
+    wmForm->addRow(QStringLiteral("角标位置:"), wmPosRow);
+
+    m_videoGroup->bodyLayout()->addLayout(vidForm);
+    m_videoGroup->bodyLayout()->addWidget(m_watermarkRowWidget);
+    root->addWidget(m_videoGroup);
+
+    // 3. Video + External Audio Muxing drawer
+    m_muxGroup = new CollapsibleSection(QStringLiteral("音视频配音 / 混音设置"), true, contentWidget);
+    QWidget* muxBody = m_muxGroup->bodyWidget();
     auto* extRow = new QHBoxLayout();
-    m_editExtAudio = new QLineEdit(m_muxGroup);
+    m_editExtAudio = new QLineEdit(muxBody);
     m_editExtAudio->setPlaceholderText(QStringLiteral("选择外部音频文件..."));
-    m_btnBrowseExtAudio = new QPushButton(QStringLiteral("选择"), m_muxGroup);
+    m_btnBrowseExtAudio = new QPushButton(QStringLiteral("选择"), muxBody);
     extRow->addWidget(m_editExtAudio, 1);
     extRow->addWidget(m_btnBrowseExtAudio);
-    muxLayout->addLayout(extRow);
+    m_muxGroup->bodyLayout()->addLayout(extRow);
 
     auto* muxForm = new QFormLayout();
-    m_comboMuxMode = new QComboBox(m_muxGroup);
+    m_comboMuxMode = new QComboBox(muxBody);
     m_comboMuxMode->addItem(QStringLiteral("替换视频原声"), static_cast<int>(MuxAudioMode::ReplaceOriginal));
     m_comboMuxMode->addItem(QStringLiteral("与原声双轨混音"), static_cast<int>(MuxAudioMode::MixWithOriginal));
     muxForm->addRow(QStringLiteral("合成方式:"), m_comboMuxMode);
-    muxLayout->addLayout(muxForm);
+    m_muxGroup->bodyLayout()->addLayout(muxForm);
 
-    m_btnPreviewExtAudio = new QPushButton(QStringLiteral("在播放器中对比/试听此音轨"), m_muxGroup);
-    muxLayout->addWidget(m_btnPreviewExtAudio);
-
+    m_btnPreviewExtAudio = new QPushButton(QStringLiteral("在播放器中对比/试听此音轨"), muxBody);
+    m_muxGroup->bodyLayout()->addWidget(m_btnPreviewExtAudio);
     root->addWidget(m_muxGroup);
 
-    // 3.5 Video Subtitle Burn-in & Live Style group
-    m_subBurnGroup = new QGroupBox(QStringLiteral("视频字幕显示样式与硬烧录"), contentWidget);
-    auto* subBurnLayout = new QVBoxLayout(m_subBurnGroup);
-    subBurnLayout->setSpacing(6);
+    // 3.5 Video Subtitle Burn-in / Soft-Sub drawer
+    m_subBurnGroup = new CollapsibleSection(QStringLiteral("视频字幕样式与封装"), true, contentWidget);
+    QWidget* subBody = m_subBurnGroup->bodyWidget();
 
     auto* subFileRow = new QHBoxLayout();
-    m_editSubtitlePath = new QLineEdit(m_subBurnGroup);
-    m_editSubtitlePath->setPlaceholderText(QStringLiteral("选择 .srt / .vtt / .ass / .lrc / .sbv / .ttml / .json / .csv..."));
-    m_btnBrowseSubtitle = new QPushButton(QStringLiteral("浏览"), m_subBurnGroup);
+    m_editSubtitlePath = new QLineEdit(subBody);
+    m_editSubtitlePath->setPlaceholderText(QStringLiteral("选择 .srt / .vtt / .ass / .lrc / .sbv / .ttml..."));
+    m_btnBrowseSubtitle = new QPushButton(QStringLiteral("浏览"), subBody);
     subFileRow->addWidget(m_editSubtitlePath, 1);
     subFileRow->addWidget(m_btnBrowseSubtitle);
-    subBurnLayout->addLayout(subFileRow);
+    m_subBurnGroup->bodyLayout()->addLayout(subFileRow);
 
-    m_btnUseWorkbenchSub = new QPushButton(QStringLiteral("使用当前工作台时间轴字幕"), m_subBurnGroup);
-    subBurnLayout->addWidget(m_btnUseWorkbenchSub);
+    auto* subSrcBtns = new QHBoxLayout();
+    subSrcBtns->setSpacing(4);
+    m_btnUseWorkbenchSub = new QPushButton(QStringLiteral("使用工作台字幕"), subBody);
+    m_btnExtractEmbeddedSub = new QPushButton(QStringLiteral("提取视频内置字幕..."), subBody);
+    m_btnExtractEmbeddedSub->setEnabled(false);
+    m_btnExtractEmbeddedSub->setToolTip(QStringLiteral("从当前视频中无损提取内置文本字幕轨到工作台编辑或翻译"));
+    subSrcBtns->addWidget(m_btnUseWorkbenchSub, 1);
+    subSrcBtns->addWidget(m_btnExtractEmbeddedSub, 1);
+    m_subBurnGroup->bodyLayout()->addLayout(subSrcBtns);
+
+    m_checkSoftSubMkv = new QCheckBox(QStringLiteral("封装为 MKV 容器（保留完整 ASS 特效与 SRT 原样）"), subBody);
+    m_checkSoftSubMkv->setToolTip(QStringLiteral("MP4 仅支持简易 mov_text 软字幕；勾选此项以 MKV 无损封装保留全部样式"));
+    m_checkSoftSubMkv->setVisible(false);
+    m_subBurnGroup->bodyLayout()->addWidget(m_checkSoftSubMkv);
+
+    m_subStyleControlsBox = new QWidget(subBody);
+    auto* subStyleLay = new QVBoxLayout(m_subStyleControlsBox);
+    subStyleLay->setContentsMargins(0, 0, 0, 0);
+    subStyleLay->setSpacing(6);
 
     auto* posForm = new QFormLayout();
     posForm->setSpacing(4);
-    m_comboSubFont = new QFontComboBox(m_subBurnGroup);
+    m_comboSubFont = new QFontComboBox(m_subStyleControlsBox);
     m_comboSubFont->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_comboSubFont->setMinimumContentsLength(8);
     m_comboSubFont->setToolTip(QStringLiteral("调整视频画面中显示的字幕字体"));
 
     auto* sizeOutRow = new QHBoxLayout();
     sizeOutRow->setSpacing(4);
-    m_spinSubFontSize = new QSpinBox(m_subBurnGroup);
+    m_spinSubFontSize = new QSpinBox(m_subStyleControlsBox);
     m_spinSubFontSize->setRange(10, 72);
     m_spinSubFontSize->setSuffix(QStringLiteral(" px"));
-    m_spinSubFontSize->setToolTip(QStringLiteral("调整视频画面中字幕文字大小"));
-    m_spinSubOutline = new QDoubleSpinBox(m_subBurnGroup);
+    m_spinSubOutline = new QDoubleSpinBox(m_subStyleControlsBox);
     m_spinSubOutline->setRange(0.0, 6.0);
     m_spinSubOutline->setSingleStep(0.5);
     m_spinSubOutline->setSuffix(QStringLiteral(" px"));
-    m_spinSubOutline->setToolTip(QStringLiteral("文字描边粗细"));
     sizeOutRow->addWidget(m_spinSubFontSize, 1);
-    sizeOutRow->addWidget(new QLabel(QStringLiteral("描边:"), m_subBurnGroup));
+    sizeOutRow->addWidget(new QLabel(QStringLiteral("描边:"), m_subStyleControlsBox));
     sizeOutRow->addWidget(m_spinSubOutline, 1);
 
-    m_comboSubAlign = new QComboBox(m_subBurnGroup);
+    m_comboSubAlign = new QComboBox(m_subStyleControlsBox);
     ui::fillSubtitleAlignmentCombo(m_comboSubAlign);
-    m_comboSubAlign->setToolTip(QStringLiteral("调整字幕在视频画面中的位置（实时同步预览与最终烧录）"));
 
-    m_spinSubMarginV = new QSpinBox(m_subBurnGroup);
+    m_spinSubMarginV = new QSpinBox(m_subStyleControlsBox);
     m_spinSubMarginV->setRange(0, 240);
     m_spinSubMarginV->setSingleStep(4);
     m_spinSubMarginV->setSuffix(QStringLiteral(" px"));
-    m_spinSubMarginV->setToolTip(QStringLiteral("控制字幕距离视频底部/顶部的垂直边距"));
 
     auto* colorBtnRow = new QHBoxLayout();
     colorBtnRow->setSpacing(4);
-    m_btnSubPrimaryColor = new QPushButton(m_subBurnGroup);
-    m_btnSubSecondaryColor = new QPushButton(m_subBurnGroup);
-    m_btnSubOutlineColor = new QPushButton(m_subBurnGroup);
-    m_btnSubPrimaryColor->setToolTip(QStringLiteral("调整主行字幕文字颜色"));
-    m_btnSubSecondaryColor->setToolTip(QStringLiteral("调整双语第二行字幕文字颜色"));
-    m_btnSubOutlineColor->setToolTip(QStringLiteral("调整文字描边颜色"));
+    m_btnSubPrimaryColor = new QPushButton(m_subStyleControlsBox);
+    m_btnSubSecondaryColor = new QPushButton(m_subStyleControlsBox);
+    m_btnSubOutlineColor = new QPushButton(m_subStyleControlsBox);
     colorBtnRow->addWidget(m_btnSubPrimaryColor, 1);
     colorBtnRow->addWidget(m_btnSubSecondaryColor, 1);
     colorBtnRow->addWidget(m_btnSubOutlineColor, 1);
 
     auto* bgRow = new QHBoxLayout();
     bgRow->setSpacing(4);
-    m_checkSubBgEnabled = new QCheckBox(QStringLiteral("底框"), m_subBurnGroup);
-    m_checkSubBgEnabled->setToolTip(QStringLiteral("为字幕开启纯色或半透明背景色块"));
-    m_btnSubBgColor = new QPushButton(m_subBurnGroup);
-    m_btnSubBgColor->setToolTip(QStringLiteral("选择字幕背景色"));
-    m_spinSubBgOpacity = new QSpinBox(m_subBurnGroup);
+    m_checkSubBgEnabled = new QCheckBox(QStringLiteral("底框"), m_subStyleControlsBox);
+    m_btnSubBgColor = new QPushButton(m_subStyleControlsBox);
+    m_spinSubBgOpacity = new QSpinBox(m_subStyleControlsBox);
     m_spinSubBgOpacity->setRange(10, 100);
     m_spinSubBgOpacity->setSingleStep(5);
     m_spinSubBgOpacity->setSuffix(QStringLiteral(" %"));
-    m_spinSubBgOpacity->setToolTip(QStringLiteral("字幕背景不透明度"));
     bgRow->addWidget(m_checkSubBgEnabled);
     bgRow->addWidget(m_btnSubBgColor, 1);
     bgRow->addWidget(m_spinSubBgOpacity);
@@ -276,209 +364,220 @@ ExportPanel::ExportPanel(QWidget* parent)
     posForm->addRow(QStringLiteral("垂直边距:"), m_spinSubMarginV);
     posForm->addRow(QStringLiteral("文字配色:"), colorBtnRow);
     posForm->addRow(QStringLiteral("字幕背景:"), bgRow);
-    subBurnLayout->addLayout(posForm);
+    subStyleLay->addLayout(posForm);
 
-    m_lblBurnStyleSummary = new QLabel(m_subBurnGroup);
+    m_lblBurnStyleSummary = new QLabel(m_subStyleControlsBox);
     m_lblBurnStyleSummary->setWordWrap(true);
     m_lblBurnStyleSummary->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px;"));
-    m_btnEditBurnStyle = new QPushButton(QStringLiteral("高级外观 / 16:9 样张预览..."), m_subBurnGroup);
-    subBurnLayout->addWidget(m_lblBurnStyleSummary);
-    subBurnLayout->addWidget(m_btnEditBurnStyle);
+    m_btnEditBurnStyle = new QPushButton(QStringLiteral("高级外观 / 16:9 样张预览..."), m_subStyleControlsBox);
+    subStyleLay->addWidget(m_lblBurnStyleSummary);
+    subStyleLay->addWidget(m_btnEditBurnStyle);
+
+    m_subBurnGroup->bodyLayout()->addWidget(m_subStyleControlsBox);
     root->addWidget(m_subBurnGroup);
 
-    // 3.6 Timeline Clip Edit & Concat group
-    m_concatGroup = new QGroupBox(QStringLiteral("时间轴剪辑片段顺序与拼合"), contentWidget);
-    auto* concatLayout = new QVBoxLayout(m_concatGroup);
-    concatLayout->setSpacing(6);
-    m_lblConcatInfo = new QLabel(QStringLiteral("当前保留分段: 0 段"), m_concatGroup);
+    // 3.6 Timeline Clip Edit & Concat drawer
+    m_concatGroup = new CollapsibleSection(QStringLiteral("时间轴剪辑片段与拼合"), true, contentWidget);
+    QWidget* concatBody = m_concatGroup->bodyWidget();
+    m_lblConcatInfo = new QLabel(QStringLiteral("当前保留分段: 0 段"), concatBody);
     m_lblConcatInfo->setWordWrap(true);
     m_lblConcatInfo->setStyleSheet(QStringLiteral("color: #f59e0b; font-size: 12px;"));
-    concatLayout->addWidget(m_lblConcatInfo);
+    m_concatGroup->bodyLayout()->addWidget(m_lblConcatInfo);
 
-    m_listTimelineClips = new QListWidget(m_concatGroup);
+    m_listTimelineClips = new QListWidget(concatBody);
     m_listTimelineClips->setMaximumHeight(124);
     m_listTimelineClips->setStyleSheet(QStringLiteral("font-size: 11px;"));
-    concatLayout->addWidget(m_listTimelineClips);
+    m_concatGroup->bodyLayout()->addWidget(m_listTimelineClips);
 
     auto* clipEditRow = new QHBoxLayout();
     clipEditRow->setSpacing(4);
-    m_btnClipUp = new QPushButton(QStringLiteral("↑上移"), m_concatGroup);
-    m_btnClipDown = new QPushButton(QStringLiteral("↓下移"), m_concatGroup);
-    m_btnClipMergeNext = new QPushButton(QStringLiteral("向后合并"), m_concatGroup);
+    m_btnClipUp = new QPushButton(QStringLiteral("↑上移"), concatBody);
+    m_btnClipDown = new QPushButton(QStringLiteral("↓下移"), concatBody);
+    m_btnClipMergeNext = new QPushButton(QStringLiteral("向后合并"), concatBody);
     m_btnClipMergeNext->setToolTip(QStringLiteral("当本段与下一段紧密相邻时，直接消融切缝合并为一段"));
-    m_btnClipDel = new QPushButton(QStringLiteral("删除"), m_concatGroup);
+    m_btnClipDel = new QPushButton(QStringLiteral("删除"), concatBody);
     clipEditRow->addWidget(m_btnClipUp);
     clipEditRow->addWidget(m_btnClipDown);
     clipEditRow->addWidget(m_btnClipMergeNext);
     clipEditRow->addWidget(m_btnClipDel);
-    concatLayout->addLayout(clipEditRow);
+    m_concatGroup->bodyLayout()->addLayout(clipEditRow);
 
     auto* clipEditRow2 = new QHBoxLayout();
     clipEditRow2->setSpacing(4);
-    m_btnClipDup = new QPushButton(QStringLiteral("复制"), m_concatGroup);
-    m_btnClipMute = new QPushButton(QStringLiteral("段静音"), m_concatGroup);
-    m_btnClipRename = new QPushButton(QStringLiteral("改名"), m_concatGroup);
-    m_btnClipExportOne = new QPushButton(QStringLiteral("导本段"), m_concatGroup);
+    m_btnClipDup = new QPushButton(QStringLiteral("复制"), concatBody);
+    m_btnClipMute = new QPushButton(QStringLiteral("段静音"), concatBody);
+    m_btnClipRename = new QPushButton(QStringLiteral("改名"), concatBody);
+    m_btnClipExportOne = new QPushButton(QStringLiteral("导本段"), concatBody);
     clipEditRow2->addWidget(m_btnClipDup);
     clipEditRow2->addWidget(m_btnClipMute);
     clipEditRow2->addWidget(m_btnClipRename);
     clipEditRow2->addWidget(m_btnClipExportOne);
-    concatLayout->addLayout(clipEditRow2);
+    m_concatGroup->bodyLayout()->addLayout(clipEditRow2);
 
     auto* xfadeForm = new QFormLayout();
-    m_spinConcatCrossfade = new QDoubleSpinBox(m_concatGroup);
+    m_spinConcatCrossfade = new QDoubleSpinBox(concatBody);
     m_spinConcatCrossfade->setRange(0.0, 0.5);
     m_spinConcatCrossfade->setSingleStep(0.02);
     m_spinConcatCrossfade->setDecimals(2);
     m_spinConcatCrossfade->setSuffix(QStringLiteral(" s"));
     m_spinConcatCrossfade->setToolTip(QStringLiteral("仅音频拼合生效：建议 0.02~0.05s 在拼接点平滑淡化防爆音"));
-    xfadeForm->addRow(QStringLiteral("段间防爆音交叉淡化:"), m_spinConcatCrossfade);
-    concatLayout->addLayout(xfadeForm);
+    xfadeForm->addRow(QStringLiteral("段间防爆音淡化:"), m_spinConcatCrossfade);
+    m_concatGroup->bodyLayout()->addLayout(xfadeForm);
 
-    m_btnClipMergeReload = new QPushButton(QStringLiteral("合并保留片段并载入工作台 (继续剪辑)"), m_concatGroup);
+    m_btnClipMergeReload = new QPushButton(QStringLiteral("合并保留片段并载入工作台 (继续剪辑)"), concatBody);
     m_btnClipMergeReload->setObjectName(QStringLiteral("accentButton"));
-    m_btnClipMergeReload->setToolTip(QStringLiteral("将删除间隔后的保留分段合成为全新完整文件并自动切入时间轴"));
-    concatLayout->addWidget(m_btnClipMergeReload);
+    m_concatGroup->bodyLayout()->addWidget(m_btnClipMergeReload);
 
-    m_btnExportMarkers = new QPushButton(QStringLiteral("批量独立导出全部分段 (0)"), m_concatGroup);
+    m_btnExportMarkers = new QPushButton(QStringLiteral("批量独立导出全部分段 (0)"), concatBody);
     m_btnExportMarkers->setEnabled(false);
-    concatLayout->addWidget(m_btnExportMarkers);
+    m_concatGroup->bodyLayout()->addWidget(m_btnExportMarkers);
 
     auto* concatUtilRow = new QHBoxLayout();
     concatUtilRow->setSpacing(4);
-    m_btnDetectSilenceForConcat = new QPushButton(QStringLiteral("自动静音分段..."), m_concatGroup);
-    m_btnClipReset = new QPushButton(QStringLiteral("清空全部分段"), m_concatGroup);
+    m_btnDetectSilenceForConcat = new QPushButton(QStringLiteral("自动静音分段..."), concatBody);
+    m_btnClipReset = new QPushButton(QStringLiteral("清空全部分段"), concatBody);
     concatUtilRow->addWidget(m_btnDetectSilenceForConcat, 1);
     concatUtilRow->addWidget(m_btnClipReset);
-    concatLayout->addLayout(concatUtilRow);
+    m_concatGroup->bodyLayout()->addLayout(concatUtilRow);
     root->addWidget(m_concatGroup);
 
-    // 3.7 Multi-File Audio / Video Splice group
-    m_spliceGroup = new QGroupBox(QStringLiteral("多文件顺序拼接工作台"), contentWidget);
-    auto* spliceLayout = new QVBoxLayout(m_spliceGroup);
-    spliceLayout->setSpacing(6);
-    m_lblSpliceInfo = new QLabel(QStringLiteral("请添加至少 2 个待拼接文件（按列表顺序首尾衔接）"), m_spliceGroup);
+    // 3.7 Multi-File Audio / Video Splice drawer
+    m_spliceGroup = new CollapsibleSection(QStringLiteral("多文件顺序拼接工作台"), true, contentWidget);
+    QWidget* spliceBody = m_spliceGroup->bodyWidget();
+    m_lblSpliceInfo = new QLabel(QStringLiteral("请添加至少 2 个待拼接文件（按列表顺序首尾衔接）"), spliceBody);
     m_lblSpliceInfo->setWordWrap(true);
     m_lblSpliceInfo->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 12px;"));
-    spliceLayout->addWidget(m_lblSpliceInfo);
+    m_spliceGroup->bodyLayout()->addWidget(m_lblSpliceInfo);
 
-    m_listSpliceFiles = new QListWidget(m_spliceGroup);
+    m_listSpliceFiles = new QListWidget(spliceBody);
     m_listSpliceFiles->setMaximumHeight(130);
     m_listSpliceFiles->setStyleSheet(QStringLiteral("font-size: 11px;"));
-    spliceLayout->addWidget(m_listSpliceFiles);
+    m_spliceGroup->bodyLayout()->addWidget(m_listSpliceFiles);
 
     auto* spliceAddRow = new QHBoxLayout();
-    m_btnSpliceAddFiles = new QPushButton(QStringLiteral("+ 添加文件..."), m_spliceGroup);
-    m_btnSpliceFromLib = new QPushButton(QStringLiteral("+ 导入全部媒体库"), m_spliceGroup);
+    m_btnSpliceAddFiles = new QPushButton(QStringLiteral("+ 添加文件..."), spliceBody);
+    m_btnSpliceFromLib = new QPushButton(QStringLiteral("+ 导入全部媒体库"), spliceBody);
     spliceAddRow->addWidget(m_btnSpliceAddFiles, 1);
     spliceAddRow->addWidget(m_btnSpliceFromLib, 1);
-    spliceLayout->addLayout(spliceAddRow);
+    m_spliceGroup->bodyLayout()->addLayout(spliceAddRow);
 
     auto* spliceOrderRow = new QHBoxLayout();
-    m_btnSpliceUp = new QPushButton(QStringLiteral("↑ 上移"), m_spliceGroup);
-    m_btnSpliceDown = new QPushButton(QStringLiteral("↓ 下移"), m_spliceGroup);
-    m_btnSpliceRemove = new QPushButton(QStringLiteral("移除"), m_spliceGroup);
-    m_btnSpliceClear = new QPushButton(QStringLiteral("清空"), m_spliceGroup);
+    m_btnSpliceUp = new QPushButton(QStringLiteral("↑ 上移"), spliceBody);
+    m_btnSpliceDown = new QPushButton(QStringLiteral("↓ 下移"), spliceBody);
+    m_btnSpliceRemove = new QPushButton(QStringLiteral("移除"), spliceBody);
+    m_btnSpliceClear = new QPushButton(QStringLiteral("清空"), spliceBody);
     spliceOrderRow->addWidget(m_btnSpliceUp);
     spliceOrderRow->addWidget(m_btnSpliceDown);
     spliceOrderRow->addWidget(m_btnSpliceRemove);
     spliceOrderRow->addWidget(m_btnSpliceClear);
-    spliceLayout->addLayout(spliceOrderRow);
+    m_spliceGroup->bodyLayout()->addLayout(spliceOrderRow);
 
     auto* spliceFadeForm = new QFormLayout();
-    m_spinSpliceCrossfade = new QDoubleSpinBox(m_spliceGroup);
+    m_spinSpliceCrossfade = new QDoubleSpinBox(spliceBody);
     m_spinSpliceCrossfade->setRange(0.0, 1.0);
     m_spinSpliceCrossfade->setSingleStep(0.05);
     m_spinSpliceCrossfade->setDecimals(2);
     m_spinSpliceCrossfade->setSuffix(QStringLiteral(" s"));
     spliceFadeForm->addRow(QStringLiteral("音频拼接平滑过渡:"), m_spinSpliceCrossfade);
-    spliceLayout->addLayout(spliceFadeForm);
+    m_spliceGroup->bodyLayout()->addLayout(spliceFadeForm);
     root->addWidget(m_spliceGroup);
 
-    // 4. Metadata & Cover group
-    m_metaGroup = new QGroupBox(QStringLiteral("元数据标签与封面"), contentWidget);
-    auto* metaForm = new QFormLayout(m_metaGroup);
+    // 4. Metadata & Cover drawer (collapsed by default)
+    m_metaGroup = new CollapsibleSection(QStringLiteral("元数据标签与封面"), false, contentWidget);
+    QWidget* metaBody = m_metaGroup->bodyWidget();
+    auto* metaForm = new QFormLayout();
     metaForm->setSpacing(6);
-    m_editTitle = new QLineEdit(m_metaGroup);
-    m_editArtist = new QLineEdit(m_metaGroup);
-    m_editAlbum = new QLineEdit(m_metaGroup);
+    m_editTitle = new QLineEdit(metaBody);
+    m_editArtist = new QLineEdit(metaBody);
+    m_editAlbum = new QLineEdit(metaBody);
     metaForm->addRow(QStringLiteral("标题:"), m_editTitle);
     metaForm->addRow(QStringLiteral("艺术家:"), m_editArtist);
     metaForm->addRow(QStringLiteral("专辑:"), m_editAlbum);
 
     auto* coverRow = new QHBoxLayout();
-    m_editCoverPath = new QLineEdit(m_metaGroup);
+    m_editCoverPath = new QLineEdit(metaBody);
     m_editCoverPath->setPlaceholderText(QStringLiteral("可选封面图..."));
-    m_btnBrowseCover = new QPushButton(QStringLiteral("选图"), m_metaGroup);
-    m_btnCaptureCover = new QPushButton(QStringLiteral("截帧"), m_metaGroup);
+    m_btnBrowseCover = new QPushButton(QStringLiteral("选图"), metaBody);
+    m_btnCaptureCover = new QPushButton(QStringLiteral("截帧"), metaBody);
     m_btnCaptureCover->setToolTip(QStringLiteral("截取当前视频帧作为音频专辑封面"));
     coverRow->addWidget(m_editCoverPath, 1);
     coverRow->addWidget(m_btnBrowseCover);
     coverRow->addWidget(m_btnCaptureCover);
     metaForm->addRow(QStringLiteral("封面:"), coverRow);
-
+    m_metaGroup->bodyLayout()->addLayout(metaForm);
     root->addWidget(m_metaGroup);
 
-    // 5. Clip range group (only shown for single-range modes)
-    m_rangeGroup = new QGroupBox(QStringLiteral("单段导出范围 (A-B 选区)"), contentWidget);
-    auto* rangeLayout = new QVBoxLayout(m_rangeGroup);
-    rangeLayout->setSpacing(6);
+    // 5. Clip range drawer (collapsed by default)
+    m_rangeGroup = new CollapsibleSection(QStringLiteral("单段导出范围 (A-B 选区)"), false, contentWidget);
+    QWidget* rangeBody = m_rangeGroup->bodyWidget();
 
-    m_radioFull = new QRadioButton(QStringLiteral("完整文件"), m_rangeGroup);
-    m_radioClip = new QRadioButton(QStringLiteral("仅导出声波选中区间"), m_rangeGroup);
+    m_radioFull = new QRadioButton(QStringLiteral("完整文件"), rangeBody);
+    m_radioClip = new QRadioButton(QStringLiteral("仅导出声波选中区间"), rangeBody);
     m_radioFull->setChecked(true);
-    rangeLayout->addWidget(m_radioFull);
-    rangeLayout->addWidget(m_radioClip);
+    m_rangeGroup->bodyLayout()->addWidget(m_radioFull);
+    m_rangeGroup->bodyLayout()->addWidget(m_radioClip);
 
     auto* timeGrid = new QFormLayout();
-    m_editStart = new QLineEdit(QStringLiteral("00:00:00.000"), m_rangeGroup);
-    m_editEnd = new QLineEdit(QStringLiteral("00:00:00.000"), m_rangeGroup);
+    m_editStart = new QLineEdit(QStringLiteral("00:00:00.000"), rangeBody);
+    m_editEnd = new QLineEdit(QStringLiteral("00:00:00.000"), rangeBody);
     timeGrid->addRow(QStringLiteral("起点 (I):"), m_editStart);
     timeGrid->addRow(QStringLiteral("终点 (O):"), m_editEnd);
-    rangeLayout->addLayout(timeGrid);
+    m_rangeGroup->bodyLayout()->addLayout(timeGrid);
 
     auto* clipMetaRow = new QHBoxLayout();
-    m_lblClipDur = new QLabel(QStringLiteral("选区: 0.00s"), m_rangeGroup);
+    m_lblClipDur = new QLabel(QStringLiteral("选区: 0.00s"), rangeBody);
     m_lblClipDur->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 12px;"));
-    m_btnClearClip = new QPushButton(QStringLiteral("清除"), m_rangeGroup);
-    m_btnAddMarker = new QPushButton(QStringLiteral("设为保留段"), m_rangeGroup);
+    m_btnClearClip = new QPushButton(QStringLiteral("清除"), rangeBody);
+    m_btnAddMarker = new QPushButton(QStringLiteral("设为保留段"), rangeBody);
     clipMetaRow->addWidget(m_lblClipDur, 1);
     clipMetaRow->addWidget(m_btnAddMarker);
     clipMetaRow->addWidget(m_btnClearClip);
-    rangeLayout->addLayout(clipMetaRow);
-
+    m_rangeGroup->bodyLayout()->addLayout(clipMetaRow);
     root->addWidget(m_rangeGroup);
 
-    // 6. Output directory & conflict
-    auto* outGroup = new QGroupBox(QStringLiteral("输出位置"), contentWidget);
-    auto* outLayout = new QVBoxLayout(outGroup);
-    outLayout->setSpacing(6);
+    // 6. Output directory & conflict drawer
+    m_outGroup = new CollapsibleSection(QStringLiteral("输出位置与重名策略"), true, contentWidget);
+    QWidget* outBody = m_outGroup->bodyWidget();
 
     auto* dirRow = new QHBoxLayout();
-    m_editOutputDir = new QLineEdit(AppSettings::instance().config().defaultOutputDir, outGroup);
-    m_btnBrowseDir = new QPushButton(QStringLiteral("浏览"), outGroup);
+    m_editOutputDir = new QLineEdit(AppSettings::instance().config().defaultOutputDir, outBody);
+    m_btnBrowseDir = new QPushButton(QStringLiteral("浏览"), outBody);
     dirRow->addWidget(m_editOutputDir, 1);
     dirRow->addWidget(m_btnBrowseDir);
-    outLayout->addLayout(dirRow);
+    m_outGroup->bodyLayout()->addLayout(dirRow);
 
-    m_checkExportToSourceDir = new QCheckBox(QStringLiteral("导出到源文件同级目录"), outGroup);
+    m_checkExportToSourceDir = new QCheckBox(QStringLiteral("导出到源文件同级目录"), outBody);
     m_checkExportToSourceDir->setToolTip(QStringLiteral("勾选后自动将输出文件保存至对应源素材所在文件夹"));
-    outLayout->addWidget(m_checkExportToSourceDir);
+    m_outGroup->bodyLayout()->addWidget(m_checkExportToSourceDir);
     connect(m_checkExportToSourceDir, &QCheckBox::toggled, this, [this](bool sameAsSrc) {
         m_editOutputDir->setEnabled(!sameAsSrc);
         m_btnBrowseDir->setEnabled(!sameAsSrc);
+        refreshSectionSummaries();
     });
 
     auto* conflictRow = new QFormLayout();
-    m_comboConflict = new QComboBox(outGroup);
+    m_comboConflict = new QComboBox(outBody);
     m_comboConflict->addItem(QStringLiteral("重名时自动重命名"), static_cast<int>(ConflictStrategy::Rename));
     m_comboConflict->addItem(QStringLiteral("覆盖已有文件"), static_cast<int>(ConflictStrategy::Overwrite));
     m_comboConflict->addItem(QStringLiteral("跳过已有文件"), static_cast<int>(ConflictStrategy::Skip));
     conflictRow->addRow(QStringLiteral("重名策略:"), m_comboConflict);
-    outLayout->addLayout(conflictRow);
-
-    root->addWidget(outGroup);
+    m_outGroup->bodyLayout()->addLayout(conflictRow);
+    root->addWidget(m_outGroup);
     root->addStretch(1);
+
+    // Constrain combo boxes and line edits so long labels elide instead of overflowing the dock edge
+    for (auto* cb : contentWidget->findChildren<QComboBox*>()) {
+        cb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        cb->setMinimumContentsLength(6);
+        cb->setMinimumWidth(0);
+        cb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+    for (auto* le : contentWidget->findChildren<QLineEdit*>()) {
+        le->setMinimumWidth(0);
+    }
+    for (auto* form : contentWidget->findChildren<QFormLayout*>()) {
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    }
 
     scrollArea->setWidget(contentWidget);
     outerLayout->addWidget(scrollArea, 1);
@@ -551,6 +650,23 @@ ExportPanel::ExportPanel(QWidget* parent)
         }
     });
     connect(m_btnUseWorkbenchSub, &QPushButton::clicked, this, &ExportPanel::useWorkbenchSubtitlesRequested);
+    connect(m_btnExtractEmbeddedSub, &QPushButton::clicked, this, &ExportPanel::extractEmbeddedSubtitleRequested);
+    connect(m_btnSyncRotate, &QPushButton::clicked, this, &ExportPanel::syncPreviewRotateRequested);
+    connect(m_btnBrowseWatermark, &QPushButton::clicked, this, [this]() {
+        const QString img = QFileDialog::getOpenFileName(
+            this, QStringLiteral("选择 PNG / JPG 水印角标图片"), {},
+            QStringLiteral("图片文件 (*.png *.webp *.jpg *.jpeg);;所有文件 (*.*)"));
+        if (!img.isEmpty()) {
+            m_editWatermarkPath->setText(img);
+            refreshSectionSummaries();
+        }
+    });
+    connect(m_comboResolution, &QComboBox::currentIndexChanged, this, [this](int) { refreshSectionSummaries(); });
+    connect(m_comboFps, &QComboBox::currentIndexChanged, this, [this](int) { refreshSectionSummaries(); });
+    connect(m_comboRotate, &QComboBox::currentIndexChanged, this, [this](int) { refreshSectionSummaries(); });
+    connect(m_editWatermarkPath, &QLineEdit::textChanged, this, [this](const QString&) { refreshSectionSummaries(); });
+    connect(m_editTitle, &QLineEdit::textChanged, this, [this](const QString&) { refreshSectionSummaries(); });
+    connect(m_editCoverPath, &QLineEdit::textChanged, this, [this](const QString&) { refreshSectionSummaries(); });
     auto emitSubPreview = [this]() {
         if (m_updatingUi) return;
         refreshBurnStyleSummary();
@@ -676,12 +792,19 @@ ExportPanel::ExportPanel(QWidget* parent)
         const QStringList files = QFileDialog::getOpenFileNames(
             this, QStringLiteral("选择多个待拼接的音视频文件"), {},
             QStringLiteral("音视频文件 (*.mp3 *.wav *.aac *.m4a *.flac *.ogg *.opus *.mp4 *.mkv *.mov *.avi *.webm);;所有文件 (*.*)"));
-        for (const QString& f : files) {
-            const auto probe = MediaProbe::probeFile(f);
-            if (probe.success) {
-                appendSpliceSource(probe.asset);
+        if (files.isEmpty()) return;
+        QPointer<ExportPanel> self(this);
+        QThreadPool::globalInstance()->start([self, files]() {
+            for (const QString& f : files) {
+                if (!self) return;
+                ProbeResult probe = MediaProbe::probeFile(f);
+                if (probe.success) {
+                    QMetaObject::invokeMethod(self, [self, asset = std::move(probe.asset)]() {
+                        if (self) self->appendSpliceSource(asset);
+                    }, Qt::QueuedConnection);
+                }
             }
-        }
+        });
     });
     connect(m_btnSpliceFromLib, &QPushButton::clicked, this, &ExportPanel::importLibraryToSpliceRequested);
     connect(m_listSpliceFiles, &QListWidget::currentRowChanged, this, [this](int) {
@@ -721,7 +844,14 @@ ExportPanel::ExportPanel(QWidget* parent)
         updateActionAvailability();
     });
 
-    connect(m_checkNormalize, &QCheckBox::toggled, m_comboLoudnessStd, &QComboBox::setEnabled);
+    connect(m_checkNormalize, &QCheckBox::toggled, this, [this](bool checked) {
+        m_comboLoudnessStd->setEnabled(checked);
+        if (m_checkTwoPassLoudnorm) m_checkTwoPassLoudnorm->setEnabled(checked);
+        refreshSectionSummaries();
+    });
+    connect(m_checkTwoPassLoudnorm, &QCheckBox::toggled, this, [this](bool) { refreshSectionSummaries(); });
+    connect(m_comboLoudnessStd, &QComboBox::currentIndexChanged, this, [this](int) { refreshSectionSummaries(); });
+    connect(m_spinTempo, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { refreshSectionSummaries(); });
     connect(m_checkLivePreview, &QCheckBox::toggled, this, &ExportPanel::emitLiveFilter);
     connect(m_checkHighpass, &QCheckBox::toggled, this, &ExportPanel::emitLiveFilter);
     connect(m_checkDenoise, &QCheckBox::toggled, this, &ExportPanel::emitLiveFilter);
@@ -736,6 +866,7 @@ ExportPanel::ExportPanel(QWidget* parent)
     applyDeliveryDefaults(AppSettings::instance().config());
     onModeOrFormatChanged();
     updateActionAvailability();
+    refreshSectionSummaries();
 }
 
 void ExportPanel::setActiveAsset(const std::optional<MediaAsset>& asset) {
@@ -745,7 +876,7 @@ void ExportPanel::setActiveAsset(const std::optional<MediaAsset>& asset) {
     m_clip = {};
     m_keepSegments.clear();
     m_lblConcatInfo->setText(QStringLiteral("尚未生成分段，请先点击下方自动检测或在声波上存为分段"));
-    m_lblConcatInfo->setStyleSheet(QStringLiteral("color: #f59e0b; font-size: 12px;"));
+    m_lblConcatInfo->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(mm::theme::accentAmberHex()));
     m_btnExportMarkers->setText(QStringLiteral("批量导出全部分段 (0)"));
     m_btnExportMarkers->setEnabled(false);
 
@@ -788,6 +919,7 @@ void ExportPanel::setClipRegion(const ClipRegion& clip) {
         m_lblClipDur->setText(QStringLiteral("选区: 0.00s"));
     }
     m_updatingUi = false;
+    refreshSectionSummaries();
 }
 
 void ExportPanel::setKeepSegments(const std::vector<SegmentMarker>& segments) {
@@ -805,10 +937,10 @@ void ExportPanel::setKeepSegments(const std::vector<SegmentMarker>& segments) {
                 .arg(count)
                 .arg(formatTimeShort(keptTotal))
                 .arg(keptTotal, 0, 'f', 2));
-        m_lblConcatInfo->setStyleSheet(QStringLiteral("color: #2dd4bf; font-size: 12px;"));
+        m_lblConcatInfo->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(mm::theme::accentTealHex()));
     } else {
         m_lblConcatInfo->setText(QStringLiteral("尚未分割/保留片段（可直接点时间轴上方「分割 / 裁剪 / 静音分段」）"));
-        m_lblConcatInfo->setStyleSheet(QStringLiteral("color: #f59e0b; font-size: 12px;"));
+        m_lblConcatInfo->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(mm::theme::accentAmberHex()));
     }
     refreshTimelineClipList();
     updateActionAvailability();
@@ -837,6 +969,7 @@ void ExportPanel::appendSpliceSource(const MediaAsset& asset) {
     if (asset.videoTrack.has_value()) {
         item.videoWidth = std::max(16, asset.videoTrack->width);
         item.videoHeight = std::max(16, asset.videoTrack->height);
+        item.videoFps = asset.videoTrack->fps;
     }
     m_spliceSources.push_back(std::move(item));
     refreshSpliceSourcesList();
@@ -905,10 +1038,10 @@ void ExportPanel::refreshSpliceSourcesList() {
                 .arg(m_spliceSources.size())
                 .arg(formatTimeShort(totalDur))
                 .arg(totalDur, 0, 'f', 1));
-        m_lblSpliceInfo->setStyleSheet(QStringLiteral("color: #2dd4bf; font-size: 12px;"));
+        m_lblSpliceInfo->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(mm::theme::accentTealHex()));
     } else {
         m_lblSpliceInfo->setText(QStringLiteral("请添加至少 2 个待拼接文件（右键媒体库或点击下方导入）"));
-        m_lblSpliceInfo->setStyleSheet(QStringLiteral("color: #f59e0b; font-size: 12px;"));
+        m_lblSpliceInfo->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(mm::theme::accentAmberHex()));
     }
 }
 
@@ -970,12 +1103,90 @@ QString ExportPanel::liveAudioFilterChain() const {
     if (!m_checkLivePreview || !m_checkLivePreview->isChecked()) {
         return {};
     }
+    if (m_dspGroup && !m_dspGroup->isVisible()) {
+        return {};
+    }
     return buildAudioDspFilters(buildPreset(), 0.0, false).join(QLatin1Char(','));
 }
 
 void ExportPanel::emitLiveFilter() {
+    refreshSectionSummaries();
     if (!m_updatingUi) {
         emit liveFilterChanged(liveAudioFilterChain());
+    }
+}
+
+void ExportPanel::setVideoRotateDegrees(int degrees) {
+    if (!m_comboRotate) return;
+    const int norm = ((degrees % 360) + 360) % 360;
+    const int idx = m_comboRotate->findData(norm);
+    if (idx >= 0) {
+        m_comboRotate->setCurrentIndex(idx);
+    }
+}
+
+void ExportPanel::refreshSectionSummaries() {
+    if (m_encGroup && m_comboFormat) {
+        QString fmtShort = formatExtension(static_cast<AudioOutputFormat>(m_comboFormat->currentData().toInt())).toUpper();
+        if (m_comboBitrate && m_comboBitrate->isEnabled()) {
+            fmtShort += QStringLiteral(" · %1k").arg(m_comboBitrate->currentData().toInt());
+        }
+        m_encGroup->setSummary(fmtShort);
+    }
+    if (m_dspGroup) {
+        QStringList dspTags;
+        if (m_checkLivePreview && m_checkLivePreview->isChecked()) dspTags << QStringLiteral("试听中");
+        if (m_checkHighpass && m_checkHighpass->isChecked()) dspTags << QStringLiteral("80Hz低切");
+        if (m_checkDenoise && m_checkDenoise->isChecked()) dspTags << QStringLiteral("降噪");
+        if (m_checkNormalize && m_checkNormalize->isChecked()) {
+            dspTags << (m_checkTwoPassLoudnorm && m_checkTwoPassLoudnorm->isChecked()
+                            ? QStringLiteral("二遍响度")
+                            : QStringLiteral("响度"));
+        }
+        if ((m_spinEqLowDb && std::abs(m_spinEqLowDb->value()) >= 0.2) ||
+            (m_spinEqMidDb && std::abs(m_spinEqMidDb->value()) >= 0.2) ||
+            (m_spinEqHighDb && std::abs(m_spinEqHighDb->value()) >= 0.2)) {
+            dspTags << QStringLiteral("EQ");
+        }
+        if (m_spinTempo && std::abs(m_spinTempo->value() - 1.0) >= 0.02) {
+            dspTags << QStringLiteral("%1x").arg(m_spinTempo->value(), 0, 'f', 2);
+        }
+        m_dspGroup->setSummary(dspTags.isEmpty() ? QStringLiteral("默认直通") : dspTags.join(QStringLiteral(" · ")));
+    }
+    if (m_videoGroup) {
+        QStringList vTags;
+        if (m_comboResolution) {
+            const QSize sz = m_comboResolution->currentData().toSize();
+            vTags << (sz.width() > 0 ? QStringLiteral("%1p").arg(sz.height() > 0 ? sz.height() : sz.width())
+                                     : QStringLiteral("原画"));
+        }
+        if (m_comboFps && m_comboFps->currentData().toInt() > 0) {
+            vTags << QStringLiteral("%1fps").arg(m_comboFps->currentData().toInt());
+        }
+        if (m_comboRotate && m_comboRotate->currentData().toInt() != 0) {
+            vTags << QStringLiteral("转%1°").arg(m_comboRotate->currentData().toInt());
+        }
+        if (m_editWatermarkPath && !m_editWatermarkPath->text().trimmed().isEmpty()) {
+            vTags << QStringLiteral("含水印");
+        }
+        m_videoGroup->setSummary(vTags.join(QStringLiteral(" · ")));
+    }
+    if (m_metaGroup) {
+        const bool hasCover = m_editCoverPath && !m_editCoverPath->text().trimmed().isEmpty();
+        const QString title = m_editTitle ? m_editTitle->text().trimmed() : QString();
+        m_metaGroup->setSummary(hasCover ? QStringLiteral("含封面图")
+                                         : (title.isEmpty() ? QStringLiteral("默认") : QStringLiteral("已填标签")));
+    }
+    if (m_rangeGroup) {
+        if (m_radioClip && m_radioClip->isChecked() && m_clip.endSec > m_clip.startSec) {
+            m_rangeGroup->setSummary(QStringLiteral("选区 %1s").arg(m_clip.endSec - m_clip.startSec, 0, 'f', 1));
+        } else {
+            m_rangeGroup->setSummary(QStringLiteral("完整全片"));
+        }
+    }
+    if (m_outGroup) {
+        const bool srcDir = m_checkExportToSourceDir && m_checkExportToSourceDir->isChecked();
+        m_outGroup->setSummary(srcDir ? QStringLiteral("源文件目录") : QStringLiteral("预设目录"));
     }
 }
 
@@ -1009,6 +1220,7 @@ void ExportPanel::applyDeliveryDefaults(const AppConfig& cfg) {
         m_comboLoudnessStd->setCurrentIndex(stdIdx);
     }
     m_videoQuality = cfg.defaultVideoQuality;
+    m_videoEncoder = cfg.defaultVideoEncoder;
     setSubtitleBurnStyle(cfg.defaultBurnStyle);
     m_updatingUi = false;
     onModeOrFormatChanged();
@@ -1054,9 +1266,11 @@ void ExportPanel::onModeOrFormatChanged() {
     const bool isAudioEnc = (mode == ExportMode::AudioOnly ||
                              mode == ExportMode::ConcatKeepAudio ||
                              mode == ExportMode::SpliceFilesAudio);
-    const bool isDspVisible = isAudioEnc;
+    const bool isVideoTransform = (mode == ExportMode::VideoTranscodeTransform);
+    const bool isGif = (mode == ExportMode::VideoToGif);
     const bool isMux = (mode == ExportMode::VideoMuxAudio);
     const bool isSubBurn = (mode == ExportMode::VideoBurnSubtitles);
+    const bool isSoftSub = (mode == ExportMode::VideoSoftSubtitles);
     const bool hasVideoSubOverlay = m_asset.has_value() &&
                                     (m_asset->kind == MediaKind::Video) &&
                                     !m_editSubtitlePath->text().trimmed().isEmpty();
@@ -1064,10 +1278,28 @@ void ExportPanel::onModeOrFormatChanged() {
     const bool isSplice = (mode == ExportMode::SpliceFilesAudio || mode == ExportMode::SpliceFilesVideo);
 
     m_encGroup->setVisible(isAudioEnc);
-    m_dspGroup->setVisible(isDspVisible);
+    m_dspGroup->setVisible(isAudioEnc || isVideoTransform);
+    m_videoGroup->setVisible(isVideoTransform || isSubBurn || isGif);
+    if (m_watermarkRowWidget) {
+        m_watermarkRowWidget->setVisible(!isGif);
+    }
+    if (m_videoGroup) {
+        m_videoGroup->setTitle(isGif ? QStringLiteral("GIF 动图尺寸与帧率")
+                                     : QStringLiteral("视频画面 / 水印与压制参数"));
+    }
     m_metaGroup->setVisible(mode == ExportMode::AudioOnly);
     m_muxGroup->setVisible(isMux);
-    m_subBurnGroup->setVisible(isSubBurn || hasVideoSubOverlay);
+    m_subBurnGroup->setVisible(isSubBurn || isSoftSub || hasVideoSubOverlay);
+    if (m_checkSoftSubMkv) {
+        m_checkSoftSubMkv->setVisible(isSoftSub);
+    }
+    if (m_subStyleControlsBox) {
+        m_subStyleControlsBox->setVisible(!isSoftSub);
+    }
+    if (m_subBurnGroup) {
+        m_subBurnGroup->setTitle(isSoftSub ? QStringLiteral("软字幕无损封装设置")
+                                           : QStringLiteral("视频字幕样式与硬烧录"));
+    }
     m_concatGroup->setVisible(isConcat);
     m_spliceGroup->setVisible(isSplice);
     if (m_rangeGroup) {
@@ -1091,7 +1323,19 @@ void ExportPanel::onModeOrFormatChanged() {
         m_comboBitrate->setEnabled(isLossy);
         m_comboWavDepth->setEnabled(isWav);
     }
+    if (isGif && m_comboResolution && m_comboFps) {
+        if (m_comboResolution->currentData().toSize().width() == 0) {
+            const int gifIdx = m_comboResolution->findData(QSize(480, 0));
+            if (gifIdx >= 0) m_comboResolution->setCurrentIndex(gifIdx);
+        }
+        if (m_comboFps->currentData().toInt() == 0) {
+            const int fpsIdx = m_comboFps->findData(12);
+            if (fpsIdx >= 0) m_comboFps->setCurrentIndex(fpsIdx);
+        }
+    }
     updateActionAvailability();
+    refreshSectionSummaries();
+    emitLiveFilter();
 }
 
 void ExportPanel::onClipInputEdited() {
@@ -1129,6 +1373,9 @@ void ExportPanel::updateActionAvailability() {
                mode == ExportMode::VideoMute ||
                mode == ExportMode::VideoMuxAudio ||
                mode == ExportMode::VideoBurnSubtitles ||
+               mode == ExportMode::VideoSoftSubtitles ||
+               mode == ExportMode::VideoTranscodeTransform ||
+               mode == ExportMode::VideoToGif ||
                mode == ExportMode::ConcatKeepVideo) {
         canRun = isVideo;
     } else if (mode == ExportMode::SpliceFilesAudio) {
@@ -1169,6 +1416,9 @@ void ExportPanel::updateActionAvailability() {
     m_btnExportNow->setEnabled(canRun);
     m_btnAddQueue->setEnabled(canRun);
     m_comboTrack->setEnabled(hasAudio && m_asset->audioTracks.size() > 1);
+    if (m_btnExtractEmbeddedSub) {
+        m_btnExtractEmbeddedSub->setEnabled(isVideo && !m_asset->subtitleTracks.empty());
+    }
     m_btnCaptureCover->setEnabled(isVideo);
     m_btnDetectSilenceForConcat->setEnabled(hasAudio);
     m_radioClip->setEnabled(hasAsset);
@@ -1197,6 +1447,7 @@ TranscodePreset ExportPanel::buildPreset() const {
 
     p.wavBitDepth = m_comboWavDepth->currentData().toInt();
     p.normalizeLoudness = m_checkNormalize->isChecked();
+    p.twoPassLoudnorm = m_checkTwoPassLoudnorm ? m_checkTwoPassLoudnorm->isChecked() : true;
     p.loudnessStandard = static_cast<LoudnessStandard>(m_comboLoudnessStd->currentData().toInt());
     p.denoiseAudio = m_checkDenoise->isChecked();
     p.highpassEnabled = m_checkHighpass->isChecked();
@@ -1208,11 +1459,36 @@ TranscodePreset ExportPanel::buildPreset() const {
     p.fadeInSec = m_spinFadeIn->value();
     p.fadeOutSec = m_spinFadeOut->value();
 
+    if (m_comboResolution) {
+        const QSize sz = m_comboResolution->currentData().toSize();
+        p.targetVideoWidth = sz.width();
+        p.targetVideoHeight = sz.height();
+    }
+    if (m_comboFps) {
+        p.targetVideoFps = m_comboFps->currentData().toInt();
+    }
+    if (m_comboRotate) {
+        p.videoRotateDegrees = m_comboRotate->currentData().toInt();
+    }
+    if (m_editWatermarkPath) {
+        p.watermarkImagePath = m_editWatermarkPath->text().trimmed();
+    }
+    if (m_comboWatermarkCorner) {
+        p.watermarkCorner = m_comboWatermarkCorner->currentData().toInt();
+    }
+    if (m_spinWatermarkOpacity) {
+        p.watermarkOpacity = static_cast<double>(m_spinWatermarkOpacity->value()) / 100.0;
+    }
+    if (m_checkSoftSubMkv) {
+        p.softSubPreferMkv = m_checkSoftSubMkv->isChecked();
+    }
+
     p.externalAudioPath = m_editExtAudio->text().trimmed();
     p.muxMode = static_cast<MuxAudioMode>(m_comboMuxMode->currentData().toInt());
     p.subtitleFilePath = m_editSubtitlePath->text().trimmed();
     p.subtitleStyle = m_burnStyle;
     p.videoQuality = m_videoQuality;
+    p.videoEncoder = m_videoEncoder;
     p.keepSegments = m_keepSegments;
     p.spliceSources = m_spliceSources;
     p.segmentCrossfadeSec = (p.exportMode == ExportMode::SpliceFilesAudio && m_spinSpliceCrossfade)

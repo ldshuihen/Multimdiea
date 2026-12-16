@@ -1,8 +1,11 @@
 <RCC>
     <qresource prefix="/">
         <file>styles/dark_studio.qss</file>
+        <file>styles/light_studio.qss</file>
         <file>icons/check.png</file>
         <file>icons/chevron-down.png</file>
         <file>icons/chevron-up.png</file>
+        <file>icons/chevron-down-dark.png</file>
+        <file>icons/chevron-up-dark.png</file>
     </qresource>
 </RCC>

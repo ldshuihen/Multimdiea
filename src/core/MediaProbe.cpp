@@ -1,8 +1,13 @@
 #include "MediaProbe.hpp"
 #include "FFmpegRAII.hpp"
 
+extern "C" {
+#include <libswscale/swscale.h>
+}
+
 #include <QDateTime>
 #include <QFileInfo>
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -18,6 +23,70 @@ QString readTag(const AVDictionary* dict, const char* key) {
         return {};
     }
     return QString::fromUtf8(entry->value).trimmed();
+}
+
+QImage extractVideoThumbnail(AVFormatContext* fmtCtx, int videoStreamIndex, double durationSec) {
+    if (!fmtCtx || videoStreamIndex < 0 || videoStreamIndex >= static_cast<int>(fmtCtx->nb_streams)) {
+        return {};
+    }
+    AVStream* stream = fmtCtx->streams[videoStreamIndex];
+    if (!stream || !stream->codecpar || stream->codecpar->width <= 0 || stream->codecpar->height <= 0) {
+        return {};
+    }
+    const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (!decoder) {
+        return {};
+    }
+    raii::CodecCtxPtr decCtx(avcodec_alloc_context3(decoder));
+    if (!decCtx || avcodec_parameters_to_context(decCtx.get(), stream->codecpar) < 0 ||
+        avcodec_open2(decCtx.get(), decoder, nullptr) < 0) {
+        return {};
+    }
+
+    if (durationSec > 1.5) {
+        const double seekSec = std::min(2.0, durationSec * 0.15);
+        const int64_t ts = static_cast<int64_t>(seekSec / av_q2d(stream->time_base));
+        av_seek_frame(fmtCtx, videoStreamIndex, ts, AVSEEK_FLAG_BACKWARD);
+        avcodec_flush_buffers(decCtx.get());
+    }
+
+    raii::PacketPtr pkt(av_packet_alloc());
+    raii::FramePtr frame(av_frame_alloc());
+    if (!pkt || !frame) {
+        return {};
+    }
+
+    int packetsRead = 0;
+    while (packetsRead < 60 && av_read_frame(fmtCtx, pkt.get()) >= 0) {
+        if (pkt->stream_index != videoStreamIndex) {
+            av_packet_unref(pkt.get());
+            continue;
+        }
+        ++packetsRead;
+        const int sendRes = avcodec_send_packet(decCtx.get(), pkt.get());
+        av_packet_unref(pkt.get());
+        if (sendRes < 0 && sendRes != AVERROR(EAGAIN)) {
+            continue;
+        }
+        if (avcodec_receive_frame(decCtx.get(), frame.get()) >= 0 && frame->width > 0 && frame->height > 0) {
+            constexpr int kThumbW = 128;
+            constexpr int kThumbH = 72;
+            SwsContext* sws = sws_getContext(
+                frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
+                kThumbW, kThumbH, AV_PIX_FMT_RGB24,
+                SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (!sws) {
+                return {};
+            }
+            QImage img(kThumbW, kThumbH, QImage::Format_RGB888);
+            uint8_t* dstData[4] = {img.bits(), nullptr, nullptr, nullptr};
+            int dstLinesize[4] = {static_cast<int>(img.bytesPerLine()), 0, 0, 0};
+            sws_scale(sws, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+            sws_freeContext(sws);
+            return img;
+        }
+    }
+    return {};
 }
 } // namespace
 
@@ -64,6 +133,7 @@ ProbeResult MediaProbe::probeFile(const QString& filePath) {
     }
 
     int audioCounter = 0;
+    int subtitleCounter = 0;
     for (unsigned int i = 0; i < fmtCtx->nb_streams; ++i) {
         AVStream* stream = fmtCtx->streams[i];
         if (!stream || !stream->codecpar) {
@@ -114,6 +184,15 @@ ProbeResult MediaProbe::probeFile(const QString& filePath) {
             }
 
             asset.audioTracks.push_back(std::move(aInfo));
+        } else if (par->codec_type == AVMEDIA_TYPE_SUBTITLE) {
+            SubtitleTrackInfo sInfo;
+            sInfo.streamIndex = static_cast<int>(i);
+            sInfo.subtitleIndex = subtitleCounter++;
+            const AVCodecDescriptor* desc = avcodec_descriptor_get(par->codec_id);
+            sInfo.codecName = desc && desc->name ? QString::fromUtf8(desc->name) : QStringLiteral("sub");
+            sInfo.language = readTag(stream->metadata, "language");
+            sInfo.title = readTag(stream->metadata, "title");
+            asset.subtitleTracks.push_back(std::move(sInfo));
         }
     }
 
@@ -123,6 +202,10 @@ ProbeResult MediaProbe::probeFile(const QString& filePath) {
     if (!asset.videoTrack.has_value() && !asset.hasAudio) {
         result.errorMessage = QStringLiteral("该文件不包含可识别的视频流或音频流");
         return result;
+    }
+
+    if (result.coverArt.isNull() && asset.videoTrack.has_value()) {
+        result.coverArt = extractVideoThumbnail(fmtCtx.get(), asset.videoTrack->streamIndex, asset.durationSec);
     }
 
     result.asset = std::move(asset);

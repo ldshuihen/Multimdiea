@@ -16,11 +16,13 @@ WhisperModelDownloader::~WhisperModelDownloader() {
 
 std::vector<WhisperModelCatalogEntry> WhisperModelDownloader::catalog() {
     return {
-        {QStringLiteral("tiny"),    QStringLiteral("ggml-tiny.bin (多语言极速版 ~75 MB)"),     QStringLiteral("ggml-tiny.bin"),    QStringLiteral("75 MB")},
-        {QStringLiteral("base"),    QStringLiteral("ggml-base.bin (多语言均衡版 ~142 MB)"),    QStringLiteral("ggml-base.bin"),    QStringLiteral("142 MB")},
-        {QStringLiteral("small"),   QStringLiteral("ggml-small.bin (多语言高精度 ~466 MB)"),   QStringLiteral("ggml-small.bin"),   QStringLiteral("466 MB")},
-        {QStringLiteral("tiny.en"), QStringLiteral("ggml-tiny.en.bin (纯英文极速 ~75 MB)"),    QStringLiteral("ggml-tiny.en.bin"), QStringLiteral("75 MB")},
-        {QStringLiteral("base.en"), QStringLiteral("ggml-base.en.bin (纯英文均衡 ~142 MB)"),   QStringLiteral("ggml-base.en.bin"), QStringLiteral("142 MB")}
+        {QStringLiteral("tiny"),           QStringLiteral("ggml-tiny.bin (多语言极速版 ~75 MB)"),              QStringLiteral("ggml-tiny.bin"),              QStringLiteral("75 MB")},
+        {QStringLiteral("base"),           QStringLiteral("ggml-base.bin (多语言均衡版 ~142 MB)"),             QStringLiteral("ggml-base.bin"),              QStringLiteral("142 MB")},
+        {QStringLiteral("small"),          QStringLiteral("ggml-small.bin (多语言高精度 ~466 MB)"),            QStringLiteral("ggml-small.bin"),             QStringLiteral("466 MB")},
+        {QStringLiteral("medium"),         QStringLiteral("ggml-medium.bin (多语言高精专业版 ~1.5 GB)"),       QStringLiteral("ggml-medium.bin"),            QStringLiteral("1.5 GB")},
+        {QStringLiteral("large-v3-turbo"), QStringLiteral("ggml-large-v3-turbo-q5_0.bin (最新高速高精 ~574 MB)"), QStringLiteral("ggml-large-v3-turbo-q5_0.bin"), QStringLiteral("574 MB")},
+        {QStringLiteral("tiny.en"),        QStringLiteral("ggml-tiny.en.bin (纯英文极速 ~75 MB)"),             QStringLiteral("ggml-tiny.en.bin"),           QStringLiteral("75 MB")},
+        {QStringLiteral("base.en"),        QStringLiteral("ggml-base.en.bin (纯英文均衡 ~142 MB)"),            QStringLiteral("ggml-base.en.bin"),           QStringLiteral("142 MB")}
     };
 }
 
@@ -79,7 +81,11 @@ void WhisperModelDownloader::startDownload(const QString& fileName, bool useChin
     m_reply = m_nam.get(req);
     connect(m_reply, &QNetworkReply::readyRead, this, [this]() {
         if (m_reply && m_outFile) {
-            m_outFile->write(m_reply->readAll());
+            const QByteArray chunk = m_reply->readAll();
+            if (!chunk.isEmpty() && m_outFile->write(chunk) != chunk.size()) {
+                cancel();
+                emit downloadFinished(false, {}, QStringLiteral("写入模型文件失败（磁盘空间不足或无写入权限）"));
+            }
         }
     });
     connect(m_reply, &QNetworkReply::downloadProgress,

@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMutexLocker>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTextStream>
 
@@ -83,6 +84,29 @@ void AppLogger::rotateIfNeeded() {
     QFile::rename(m_logFilePath, m_logFilePath + QStringLiteral(".1"));
 }
 
+QString AppLogger::redactSensitiveText(const QString& text) {
+    if (text.isEmpty()) {
+        return text;
+    }
+    QString out = text;
+    static const QRegularExpression reBearer(
+        QStringLiteral("Bearer\\s+[A-Za-z0-9._\\-]{8,}"),
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(reBearer, QStringLiteral("Bearer ***REDACTED***"));
+
+    static const QRegularExpression reAkid(QStringLiteral("\\bAKID[A-Za-z0-9]{12,}\\b"));
+    out.replace(reAkid, QStringLiteral("AKID***REDACTED***"));
+
+    static const QRegularExpression reSk(QStringLiteral("\\bsk-[A-Za-z0-9._\\-]{16,}\\b"));
+    out.replace(reSk, QStringLiteral("sk-***REDACTED***"));
+
+    static const QRegularExpression reJsonOrKv(QStringLiteral(
+        "(\"?(?:api[_\\-]?key|secret[_\\-]?key|client[_\\-]?secret|access[_\\-]?token|secretid|secretkey)\"?\\s*[:=]\\s*\"?)([^\\s\"',;}\\]]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(reJsonOrKv, QStringLiteral("\\1***REDACTED***"));
+    return out;
+}
+
 void AppLogger::log(LogLevel level, const QString& category, const QString& message) {
     QMutexLocker locker(&m_mutex);
     if (m_logFilePath.isEmpty()) {
@@ -106,7 +130,7 @@ void AppLogger::log(LogLevel level, const QString& category, const QString& mess
 
     QTextStream out(&file);
     out << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
-        << " [" << lvlStr << "] [" << category << "] " << message << "\n";
+        << " [" << lvlStr << "] [" << category << "] " << redactSensitiveText(message) << "\n";
 }
 
 QString AppLogger::logFilePath() const {
@@ -116,6 +140,9 @@ QString AppLogger::logFilePath() const {
 
 QString AppLogger::readRecentLogs(int maxLines) const {
     QMutexLocker locker(&m_mutex);
+    if (m_logFilePath.isEmpty()) {
+        return QStringLiteral("(暂无日志记录)");
+    }
     QFile file(m_logFilePath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return QStringLiteral("(暂无日志记录)");

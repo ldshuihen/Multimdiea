@@ -39,6 +39,9 @@ public:
     void setLiveAudioFilter(const QString& lavfiChain);
     void setExternalSubtitleFile(const QString& subPath);
     void clearExternalSubtitles();
+    void setVideoRotate(int degrees);
+    void setAspectMode(const QString& mode);
+    void applyTheme(bool light);
     [[nodiscard]] QImage captureCurrentFrame();
 
     [[nodiscard]] bool isPaused() const { return m_paused; }
@@ -54,11 +57,13 @@ signals:
     void mediaLoaded();
     void endReached();
     void mpvError(const QString& message);
+    void doubleClicked();
 
 protected:
     void initializeGL() override;
     void paintGL() override;
     void resizeEvent(QResizeEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
 
 private slots:
     void onMpvEvents();

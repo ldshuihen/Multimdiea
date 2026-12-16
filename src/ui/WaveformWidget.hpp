@@ -20,6 +20,7 @@ public:
 
     void setStereoMode(bool enabled);
     void setZeroCrossingSnap(bool enabled);
+    void refreshTheme();
 
     // Optional reference / external audio comparison waveform track
     void setReferenceWaveform(const QString& label, double durationSec, const std::vector<PeakSample>& samples);
@@ -57,6 +58,8 @@ signals:
     void markersChanged(const std::vector<mm::SegmentMarker>& markers);
     void markersEditedFromDrag(const std::vector<mm::SegmentMarker>& before,
                                const std::vector<mm::SegmentMarker>& after);
+    void subtitlesEditedFromDrag(const std::vector<mm::SubtitleSegment>& before,
+                                 const std::vector<mm::SubtitleSegment>& after);
     void markerSelected(const QString& markerId);
     void splitRequestedAt(double seconds);
     void splitSelectionRequested();
@@ -94,7 +97,10 @@ private:
         ResizeClipStart,
         ResizeClipEnd,
         ResizeMarkerStart,
-        ResizeMarkerEnd
+        ResizeMarkerEnd,
+        ResizeSubtitleStart,
+        ResizeSubtitleEnd,
+        MoveSubtitle
     };
 
     static constexpr int kMinimapH = 24;
@@ -142,6 +148,10 @@ private:
     QString m_selectedMarkerId;
     int m_dragMarkerIndex = -1;
     std::vector<SubtitleSegment> m_subtitles;
+    std::vector<SubtitleSegment> m_preDragSubtitles;
+    int m_dragSubtitleIndex = -1;
+    double m_dragSubInitialStart = 0.0;
+    double m_dragSubInitialEnd = 0.0;
 
     double m_playheadSec = 0.0;
     ClipRegion m_clip;

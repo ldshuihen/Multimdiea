@@ -622,6 +622,8 @@ AiSpeechService::AiSpeechService(QObject* parent)
     m_tencentPollTimer.setInterval(1200);
     m_tencentPollTimer.setSingleShot(true);
     connect(&m_tencentPollTimer, &QTimer::timeout, this, &AiSpeechService::pollTencentTask);
+
+    m_retryTimer.setSingleShot(true);
 }
 
 AiSpeechService::~AiSpeechService() {
@@ -630,6 +632,8 @@ AiSpeechService::~AiSpeechService() {
 
 void AiSpeechService::cleanupActiveJobs() {
     m_tencentPollTimer.stop();
+    m_retryTimer.stop();
+    m_retryTimer.disconnect(this);
     if (m_prepProcess) {
         m_prepProcess->disconnect(this);
         if (m_prepProcess->state() != QProcess::NotRunning) {
@@ -647,13 +651,94 @@ void AiSpeechService::cleanupActiveJobs() {
     }
     m_chunks.clear();
     m_chunkIdx = 0;
+    m_chunkRetryCount = 0;
     m_collectedSegments.clear();
     m_baiduAccessToken.clear();
     m_decodedWavPath.clear();
     m_qwenPrepStderr.clear();
     m_currentTencentTaskId = 0;
     m_tencentPollAttempts = 0;
+    m_llmBatches.clear();
+    m_llmBatchIdx = 0;
+    m_llmRetryCount = 0;
+    m_llmAccumulated.clear();
     m_tempDir.reset();
+}
+
+bool AiSpeechService::isTransientHttpFailure(int httpStatusCode, QNetworkReply::NetworkError netErr) {
+    if (httpStatusCode == 408 || httpStatusCode == 429 ||
+        httpStatusCode == 500 || httpStatusCode == 502 ||
+        httpStatusCode == 503 || httpStatusCode == 504) {
+        return true;
+    }
+    return netErr == QNetworkReply::TimeoutError ||
+           netErr == QNetworkReply::TemporaryNetworkFailureError ||
+           netErr == QNetworkReply::RemoteHostClosedError ||
+           netErr == QNetworkReply::NetworkSessionFailedError ||
+           netErr == QNetworkReply::UnknownNetworkError;
+}
+
+std::vector<std::vector<SubtitleSegment>> AiSpeechService::splitSubtitleBatches(
+    const std::vector<SubtitleSegment>& segments,
+    int maxCuesPerBatch,
+    int maxCharsPerBatch) {
+    std::vector<std::vector<SubtitleSegment>> batches;
+    if (segments.empty()) {
+        return batches;
+    }
+    const int cueCap = std::max(1, maxCuesPerBatch);
+    const int charCap = std::max(200, maxCharsPerBatch);
+
+    std::vector<SubtitleSegment> cur;
+    int curChars = 0;
+    for (const auto& seg : segments) {
+        const int segChars = static_cast<int>(seg.text.size()) + 12;
+        if (!cur.empty() &&
+            (static_cast<int>(cur.size()) >= cueCap || curChars + segChars > charCap)) {
+            batches.push_back(std::move(cur));
+            cur.clear();
+            curChars = 0;
+        }
+        cur.push_back(seg);
+        curChars += segChars;
+    }
+    if (!cur.empty()) {
+        batches.push_back(std::move(cur));
+    }
+    return batches;
+}
+
+bool AiSpeechService::scheduleChunkRetryIfTransient(int httpCode,
+                                                    QNetworkReply::NetworkError netErr,
+                                                    const QString& vendorTag) {
+    constexpr int kMaxChunkRetries = 2;
+    if (!isTransientHttpFailure(httpCode, netErr) || m_chunkRetryCount >= kMaxChunkRetries) {
+        return false;
+    }
+    ++m_chunkRetryCount;
+    const int delayMs = 1200 * (1 << (m_chunkRetryCount - 1));
+    AppLogger::instance().log(
+        LogLevel::Warning,
+        vendorTag,
+        QStringLiteral("Transient HTTP/network error (http=%1, err=%2) on chunk %3/%4, retrying #%5 in %6ms")
+            .arg(httpCode)
+            .arg(static_cast<int>(netErr))
+            .arg(m_chunkIdx + 1)
+            .arg(m_chunks.size())
+            .arg(m_chunkRetryCount)
+            .arg(delayMs));
+    emit progressChanged(
+        15 + static_cast<int>((static_cast<double>(m_chunkIdx) / std::max<double>(1.0, static_cast<double>(m_chunks.size()))) * 80.0),
+        QStringLiteral("%1 分片 %2/%3 遇到网络抖动/限流，%4 秒后自动第 %5 次重试...")
+            .arg(vendorTag)
+            .arg(m_chunkIdx + 1)
+            .arg(m_chunks.size())
+            .arg(delayMs / 1000.0, 0, 'f', 1)
+            .arg(m_chunkRetryCount));
+    m_retryTimer.disconnect(this);
+    connect(&m_retryTimer, &QTimer::timeout, this, &AiSpeechService::processNextChunk);
+    m_retryTimer.start(delayMs);
+    return true;
 }
 
 void AiSpeechService::cancel() {
@@ -688,7 +773,13 @@ void AiSpeechService::startTranscription(const MediaAsset& asset,
 
     switch (profile.backend) {
     case AiBackendKind::OpenAiAudioTranscription:
-        runOpenAiTranscription(asset, audioIndex, profile);
+        // OpenAI-compatible /audio/transcriptions typically caps single uploads at ~25MB.
+        // At 64kbps mono MP3 (~0.48MB/min), chunk anything over 20 minutes into 15-minute segments.
+        if (asset.durationSec > 1200.0) {
+            startChunkedAsr(asset, audioIndex, profile, 900.0, QStringLiteral("mp3"));
+        } else {
+            runOpenAiTranscription(asset, audioIndex, profile);
+        }
         break;
     case AiBackendKind::QwenAudioChat:
         startQwenAcousticAsr(asset, audioIndex, profile);
@@ -1162,6 +1253,9 @@ void AiSpeechService::processNextChunk() {
                                   .arg(m_activeProfile.name));
 
     switch (m_activeProfile.backend) {
+    case AiBackendKind::OpenAiAudioTranscription:
+        processOpenAiChunk(job);
+        break;
     case AiBackendKind::QwenAudioChat:
         processQwenChunk(job);
         break;
@@ -1178,6 +1272,82 @@ void AiSpeechService::processNextChunk() {
         emit transcriptionFinished(false, {}, QStringLiteral("不支持的分片识别后端"));
         break;
     }
+}
+
+void AiSpeechService::processOpenAiChunk(const AudioChunkJob& job) {
+    auto* multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    QHttpPart modelPart;
+    modelPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"model\"")));
+    modelPart.setBody(m_activeProfile.modelName.toUtf8());
+    multiPart->append(modelPart);
+
+    QHttpPart fmtPart;
+    fmtPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"response_format\"")));
+    fmtPart.setBody("verbose_json");
+    multiPart->append(fmtPart);
+
+    if (!m_activeProfile.language.isEmpty() && m_activeProfile.language != QStringLiteral("auto")) {
+        QHttpPart langPart;
+        langPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"language\"")));
+        langPart.setBody(m_activeProfile.language.toUtf8());
+        multiPart->append(langPart);
+    }
+
+    auto* audioFile = new QFile(job.filePath, multiPart);
+    if (!audioFile->open(QIODevice::ReadOnly)) {
+        multiPart->deleteLater();
+        emit transcriptionFinished(false, {}, QStringLiteral("无法读取音频分片文件"));
+        return;
+    }
+    QHttpPart filePart;
+    filePart.setHeader(QNetworkRequest::ContentTypeHeader, QVariant(QStringLiteral("audio/mpeg")));
+    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QVariant(QStringLiteral("form-data; name=\"file\"; filename=\"chunk.mp3\"")));
+    filePart.setBodyDevice(audioFile);
+    multiPart->append(filePart);
+
+    const QUrl url(normalizeApiBase(m_activeProfile.baseUrl) + QStringLiteral("/audio/transcriptions"));
+    QNetworkRequest req(url);
+    req.setTransferTimeout(aiTransferTimeoutMs());
+    if (!m_activeProfile.apiKey.trimmed().isEmpty()) {
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + m_activeProfile.apiKey.trimmed().toUtf8());
+    }
+
+    m_activeReply = m_nam.post(req, multiPart);
+    multiPart->setParent(m_activeReply);
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, job]() {
+        QNetworkReply* reply = m_activeReply;
+        m_activeReply = nullptr;
+        if (!reply) return;
+        reply->deleteLater();
+        if (m_cancelled) { emit transcriptionFinished(false, {}, QStringLiteral("已取消")); return; }
+
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray resp = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError) {
+            if (scheduleChunkRetryIfTransient(httpCode, reply->error(), QStringLiteral("AI-OpenAI"))) {
+                return;
+            }
+            const QString err = QStringLiteral("OpenAI 音频分片请求失败 (%1): %2")
+                                    .arg(httpCode)
+                                    .arg(resp.isEmpty() ? reply->errorString() : QString::fromUtf8(resp.left(400)));
+            MM_LOG_ERR("AI-OpenAI", err);
+            emit transcriptionFinished(false, {}, err);
+            return;
+        }
+
+        auto chunkSegs = parseOpenAiTranscriptionJson(resp, job.durationSec);
+        for (SubtitleSegment& seg : chunkSegs) {
+            seg.startSec += job.startSec;
+            seg.endSec += job.startSec;
+            seg.index = static_cast<int>(m_collectedSegments.size()) + 1;
+            m_collectedSegments.push_back(seg);
+            emit segmentRecognized(seg);
+        }
+        m_chunkRetryCount = 0;
+        ++m_chunkIdx;
+        processNextChunk();
+    });
 }
 
 void AiSpeechService::processQwenChunk(const AudioChunkJob& job) {
@@ -1290,10 +1460,14 @@ void AiSpeechService::sendQwenChunkHttpRequest(const AudioChunkJob& job) {
         reply->deleteLater();
         if (m_cancelled) { emit transcriptionFinished(false, {}, QStringLiteral("已取消")); return; }
 
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray resp = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
+            if (scheduleChunkRetryIfTransient(httpCode, reply->error(), QStringLiteral("AI-Qwen"))) {
+                return;
+            }
             const QString err = QStringLiteral("Qwen 音频请求失败 (%1): %2")
-                                    .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt())
+                                    .arg(httpCode)
                                     .arg(resp.isEmpty() ? reply->errorString() : QString::fromUtf8(resp.left(400)));
             MM_LOG_ERR("AI-Qwen", err);
             emit transcriptionFinished(false, {}, err);
@@ -1313,6 +1487,7 @@ void AiSpeechService::sendQwenChunkHttpRequest(const AudioChunkJob& job) {
             m_collectedSegments.push_back(seg);
             emit segmentRecognized(seg);
         }
+        m_chunkRetryCount = 0;
         ++m_chunkIdx;
         processNextChunk();
     });
@@ -1382,8 +1557,12 @@ void AiSpeechService::processBaiduChunk(const AudioChunkJob& job) {
         reply->deleteLater();
         if (m_cancelled) { emit transcriptionFinished(false, {}, QStringLiteral("已取消")); return; }
 
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray resp = reply->readAll();
         if (reply->error() != QNetworkReply::NoError && resp.isEmpty()) {
+            if (scheduleChunkRetryIfTransient(httpCode, reply->error(), QStringLiteral("AI-Baidu"))) {
+                return;
+            }
             emit transcriptionFinished(false, {}, QStringLiteral("百度语音请求失败: %1").arg(reply->errorString()));
             return;
         }
@@ -1399,6 +1578,7 @@ void AiSpeechService::processBaiduChunk(const AudioChunkJob& job) {
             m_collectedSegments.push_back(seg);
             emit segmentRecognized(seg);
         }
+        m_chunkRetryCount = 0;
         ++m_chunkIdx;
         processNextChunk();
     });
@@ -1457,11 +1637,15 @@ void AiSpeechService::processByteDanceChunk(const AudioChunkJob& job) {
         reply->deleteLater();
         if (m_cancelled) { emit transcriptionFinished(false, {}, QStringLiteral("已取消")); return; }
 
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray resp = reply->readAll();
         const QString apiStatus = QString::fromUtf8(reply->rawHeader("X-Api-Status-Code"));
         const QString apiMsg = QString::fromUtf8(reply->rawHeader("X-Api-Message"));
 
         if (reply->error() != QNetworkReply::NoError && resp.isEmpty()) {
+            if (scheduleChunkRetryIfTransient(httpCode, reply->error(), QStringLiteral("AI-ByteDance"))) {
+                return;
+            }
             emit transcriptionFinished(false, {}, QStringLiteral("字节豆包语音请求失败: %1 %2").arg(reply->errorString(), apiMsg));
             return;
         }
@@ -1485,6 +1669,7 @@ void AiSpeechService::processByteDanceChunk(const AudioChunkJob& job) {
             m_collectedSegments.push_back(seg);
             emit segmentRecognized(seg);
         }
+        m_chunkRetryCount = 0;
         ++m_chunkIdx;
         processNextChunk();
     });
@@ -1627,20 +1812,54 @@ void AiSpeechService::startLlmPostProcess(const std::vector<SubtitleSegment>& se
         return;
     }
 
-    QStringList numberedLines;
-    for (int i = 0; i < static_cast<int>(segments.size()); ++i) {
-        numberedLines << QStringLiteral("[%1] %2").arg(i + 1).arg(segments[static_cast<std::size_t>(i)].text);
+    m_llmProfile = profile;
+    m_llmKind = kind;
+    m_llmTargetLang = targetLanguage;
+    m_llmBatchIdx = 0;
+    m_llmRetryCount = 0;
+    m_llmAccumulated.clear();
+
+    if (kind == LlmTaskKind::Summarize) {
+        m_llmBatches = {segments};
+    } else {
+        m_llmBatches = splitSubtitleBatches(segments, 50, 3500);
     }
-    const QString joined = numberedLines.join(QLatin1Char('\n'));
+    processNextLlmBatch();
+}
+
+void AiSpeechService::processNextLlmBatch() {
+    if (m_cancelled) {
+        emit llmFinished(false, m_llmKind, {}, {}, QStringLiteral("已取消"));
+        return;
+    }
+    if (m_llmBatchIdx >= m_llmBatches.size()) {
+        for (std::size_t i = 0; i < m_llmAccumulated.size(); ++i) {
+            m_llmAccumulated[i].index = static_cast<int>(i) + 1;
+        }
+        emit progressChanged(100, QStringLiteral("字幕处理完成"));
+        emit llmFinished(true, m_llmKind, m_llmAccumulated, {}, QString());
+        return;
+    }
+
+    const auto& batch = m_llmBatches[m_llmBatchIdx];
+    QStringList numberedLines;
+    numberedLines.reserve(static_cast<int>(batch.size()));
+    for (int i = 0; i < static_cast<int>(batch.size()); ++i) {
+        numberedLines << QStringLiteral("[%1] %2").arg(i + 1).arg(batch[static_cast<std::size_t>(i)].text);
+    }
+    QString joined = numberedLines.join(QLatin1Char('\n'));
+    if (m_llmKind == LlmTaskKind::Summarize && joined.size() > 60000) {
+        joined = joined.left(60000) + QStringLiteral("\n...(后续内容过长已截断)...");
+    }
 
     QString sysPrompt;
     QString userPrompt;
-    if (kind == LlmTaskKind::Proofread) {
+    if (m_llmKind == LlmTaskKind::Proofread) {
         sysPrompt = QStringLiteral("你是专业音视频字幕校对助手。请修正错别字、同音误识别与标点，保持每行 [编号] 严格一一对应，不要合并或删行。");
         userPrompt = QStringLiteral("请校对以下字幕，仅按原编号格式 `[编号] 校对后文本` 逐行输出：\n\n%1").arg(joined);
-    } else if (kind == LlmTaskKind::TranslateBilingual) {
-        sysPrompt = QStringLiteral("你是专业双语字幕翻译助手。请保留原句并附带自然流畅的%1译文，用 ` | ` 分隔，保持每行 [编号] 严格一一对应。").arg(targetLanguage);
-        userPrompt = QStringLiteral("请将以下字幕翻译为双语（格式：`[编号] 原文 | %1译文`），仅逐行输出：\n\n%2").arg(targetLanguage, joined);
+    } else if (m_llmKind == LlmTaskKind::TranslateBilingual) {
+        sysPrompt = QStringLiteral("你是专业双语字幕翻译助手。请保留原句并附带自然流畅的%1译文，用 ` | ` 分隔，保持每行 [编号] 严格一一对应。").arg(m_llmTargetLang);
+        userPrompt = QStringLiteral("请将以下字幕翻译为双语（格式：`[编号] 原文 | %1译文`），仅逐行输出：\n\n%2").arg(m_llmTargetLang, joined);
     } else {
         sysPrompt = QStringLiteral("你是专业的视频会议与内容分析助手。请输出结构化的中文内容纪要。");
         userPrompt = QStringLiteral("请根据以下带编号的语音字幕稿，提炼：\n1. 核心主题摘要\n2. 关键要点列表\n3. 行动项/结论（如有）\n\n%1").arg(joined);
@@ -1659,51 +1878,77 @@ void AiSpeechService::startLlmPostProcess(const std::vector<SubtitleSegment>& se
     msgs.append(usrMsg);
 
     QJsonObject payload;
-    payload[QStringLiteral("model")] = profile.modelName;
+    payload[QStringLiteral("model")] = m_llmProfile.modelName;
     payload[QStringLiteral("messages")] = msgs;
     payload[QStringLiteral("temperature")] = 0.3;
 
-    const QUrl url(normalizeApiBase(profile.baseUrl) + QStringLiteral("/chat/completions"));
+    const QUrl url(normalizeApiBase(m_llmProfile.baseUrl) + QStringLiteral("/chat/completions"));
     QNetworkRequest req(url);
     req.setTransferTimeout(aiTransferTimeoutMs());
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    if (!profile.apiKey.trimmed().isEmpty()) {
-        req.setRawHeader("Authorization", QByteArray("Bearer ") + profile.apiKey.trimmed().toUtf8());
+    if (!m_llmProfile.apiKey.trimmed().isEmpty()) {
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + m_llmProfile.apiKey.trimmed().toUtf8());
     }
 
-    emit progressChanged(30, QStringLiteral("正在调用 %1 处理字幕...").arg(profile.modelName));
+    const int pct = 15 + static_cast<int>(
+        (static_cast<double>(m_llmBatchIdx) / std::max<double>(1.0, static_cast<double>(m_llmBatches.size()))) * 80.0);
+    emit progressChanged(pct, m_llmBatches.size() > 1
+                                  ? QStringLiteral("正在调用 %1 分批处理字幕 (%2/%3)...")
+                                        .arg(m_llmProfile.modelName)
+                                        .arg(m_llmBatchIdx + 1)
+                                        .arg(m_llmBatches.size())
+                                  : QStringLiteral("正在调用 %1 处理字幕...").arg(m_llmProfile.modelName));
+
     m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    connect(m_activeReply, &QNetworkReply::finished, this, [this, segments, kind]() {
+    connect(m_activeReply, &QNetworkReply::finished, this, [this]() {
         QNetworkReply* reply = m_activeReply;
         m_activeReply = nullptr;
         if (!reply) return;
         reply->deleteLater();
-        if (m_cancelled) { emit llmFinished(false, kind, {}, {}, QStringLiteral("已取消")); return; }
+        if (m_cancelled) { emit llmFinished(false, m_llmKind, {}, {}, QStringLiteral("已取消")); return; }
 
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray resp = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
+            constexpr int kMaxLlmRetries = 2;
+            if (isTransientHttpFailure(httpCode, reply->error()) && m_llmRetryCount < kMaxLlmRetries) {
+                ++m_llmRetryCount;
+                const int delayMs = 1200 * (1 << (m_llmRetryCount - 1));
+                MM_LOG_WARN("AI-LLM", QStringLiteral("Transient LLM error (http=%1) on batch %2/%3, retrying #%4")
+                                          .arg(httpCode)
+                                          .arg(m_llmBatchIdx + 1)
+                                          .arg(m_llmBatches.size())
+                                          .arg(m_llmRetryCount));
+                m_retryTimer.disconnect(this);
+                connect(&m_retryTimer, &QTimer::timeout, this, &AiSpeechService::processNextLlmBatch);
+                m_retryTimer.start(delayMs);
+                return;
+            }
             const QString err = QStringLiteral("大模型请求失败 (%1): %2")
-                                    .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt())
+                                    .arg(httpCode)
                                     .arg(resp.isEmpty() ? reply->errorString() : QString::fromUtf8(resp.left(400)));
             MM_LOG_ERR("AI-LLM", err);
-            emit llmFinished(false, kind, {}, {}, err);
+            emit llmFinished(false, m_llmKind, {}, {}, err);
             return;
         }
 
         const QString content = extractChatCompletionContent(resp);
         if (content.isEmpty()) {
-            emit llmFinished(false, kind, {}, {}, QStringLiteral("模型返回内容为空"));
+            emit llmFinished(false, m_llmKind, {}, {}, QStringLiteral("模型返回内容为空"));
             return;
         }
 
-        if (kind == LlmTaskKind::Summarize) {
+        if (m_llmKind == LlmTaskKind::Summarize) {
             emit progressChanged(100, QStringLiteral("内容纪要生成完成"));
-            emit llmFinished(true, kind, {}, content, QString());
-        } else {
-            const auto updated = parseAnnotatedSubtitleLines(content, segments);
-            emit progressChanged(100, QStringLiteral("字幕处理完成"));
-            emit llmFinished(true, kind, updated, {}, QString());
+            emit llmFinished(true, m_llmKind, {}, content, QString());
+            return;
         }
+
+        const auto updated = parseAnnotatedSubtitleLines(content, m_llmBatches[m_llmBatchIdx]);
+        m_llmAccumulated.insert(m_llmAccumulated.end(), updated.begin(), updated.end());
+        m_llmRetryCount = 0;
+        ++m_llmBatchIdx;
+        processNextLlmBatch();
     });
 }
 

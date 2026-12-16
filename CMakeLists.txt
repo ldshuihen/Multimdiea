@@ -39,6 +39,8 @@ find_library(AVCODEC_LIB NAMES avcodec libavcodec avcodec.dll.a
     HINTS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin" REQUIRED)
 find_library(SWRESAMPLE_LIB NAMES swresample libswresample swresample.dll.a
     HINTS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin" REQUIRED)
+find_library(SWSCALE_LIB NAMES swscale libswscale swscale.dll.a
+    HINTS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin" REQUIRED)
 find_library(AVUTIL_LIB NAMES avutil libavutil avutil.dll.a
     HINTS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin" REQUIRED)
 
@@ -57,8 +59,12 @@ add_library(mm_core STATIC
     src/core/SimpleFFT.hpp
     src/core/AppLogger.hpp
     src/core/AppLogger.cpp
+    src/core/CrashReporter.hpp
+    src/core/CrashReporter.cpp
     src/core/AppSettings.hpp
     src/core/AppSettings.cpp
+    src/core/ProjectFile.hpp
+    src/core/ProjectFile.cpp
     src/core/QueuePersistence.hpp
     src/core/QueuePersistence.cpp
     src/core/MediaProbe.hpp
@@ -95,9 +101,14 @@ target_link_libraries(mm_core PUBLIC
     "${AVFORMAT_LIB}"
     "${AVCODEC_LIB}"
     "${SWRESAMPLE_LIB}"
+    "${SWSCALE_LIB}"
     "${AVUTIL_LIB}"
     whisper
 )
+
+if(WIN32)
+    target_link_libraries(mm_core PUBLIC crypt32 dbghelp)
+endif()
 
 if(MSVC)
     target_compile_options(mm_core PRIVATE /W4 /utf-8)
@@ -116,6 +127,7 @@ add_executable(MultimediaWorkbench WIN32
     src/ui/MpvVideoWidget.cpp
     src/ui/AudioStageWidget.hpp
     src/ui/AudioStageWidget.cpp
+    src/ui/CollapsibleSection.hpp
     src/ui/SpectrumWidget.hpp
     src/ui/SpectrumWidget.cpp
     src/ui/WaveformWidget.hpp
@@ -128,6 +140,7 @@ add_executable(MultimediaWorkbench WIN32
     src/ui/SettingsDialog.cpp
     src/ui/SubtitleDialog.hpp
     src/ui/SubtitleDialog.cpp
+    src/ui/ToastOverlay.hpp
     resources/resources.qrc
     resources/app.rc
 )
@@ -218,3 +231,46 @@ if(WIN32)
     endif()
 endif()
 add_test(NAME MultimediaCoreTests COMMAND multimedia_tests)
+
+add_executable(multimedia_ui_tests
+    tests/test_ui.cpp
+    src/ui/CollapsibleSection.hpp
+    src/ui/ExportPanel.hpp
+    src/ui/ExportPanel.cpp
+    src/ui/MediaQueuePanel.hpp
+    src/ui/MediaQueuePanel.cpp
+    src/ui/SettingsDialog.hpp
+    src/ui/SettingsDialog.cpp
+    src/ui/SpectrumWidget.hpp
+    src/ui/SpectrumWidget.cpp
+    src/ui/StudioIcons.hpp
+    src/ui/StudioSplitter.hpp
+    src/ui/SubtitleDialog.hpp
+    src/ui/SubtitleDialog.cpp
+    src/ui/SubtitleStyleUiHelper.hpp
+    src/ui/ToastOverlay.hpp
+    src/ui/WaveformWidget.hpp
+    src/ui/WaveformWidget.cpp
+)
+set_target_properties(multimedia_ui_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)
+target_include_directories(multimedia_ui_tests PRIVATE
+    "${CMAKE_SOURCE_DIR}/src"
+)
+target_link_libraries(multimedia_ui_tests PRIVATE
+    mm_core
+    Qt6::Widgets
+    Qt6::Test
+)
+if(WIN32 AND WINDEPLOYQT_EXE)
+    add_custom_command(TARGET multimedia_ui_tests POST_BUILD
+        COMMAND "${WINDEPLOYQT_EXE}" --no-translations --no-opengl-sw "$<TARGET_FILE:multimedia_ui_tests>"
+    )
+endif()
+add_test(NAME MultimediaUiTests COMMAND multimedia_ui_tests)
+if(NOT WIN32)
+    set_tests_properties(MultimediaUiTests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+endif()

@@ -2,8 +2,10 @@
 #include "core/AppLogger.hpp"
 #include "core/AppSettings.hpp"
 #include "core/AudioPcmWindowProvider.hpp"
+#include "core/CrashReporter.hpp"
 #include "core/MediaProbe.hpp"
 #include "core/MediaTypes.hpp"
+#include "core/ProjectFile.hpp"
 #include "core/QueuePersistence.hpp"
 #include "core/SilenceDetector.hpp"
 #include "core/SimpleFFT.hpp"
@@ -1787,6 +1789,675 @@ private slots:
         QCOMPARE(qwenResolved, QStringLiteral("local-env-qwen-placeholder"));
         QCOMPARE(tcIdResolved, QStringLiteral("local-env-tc-id-placeholder"));
         QCOMPARE(tcSecResolved, QStringLiteral("local-env-tc-key-placeholder"));
+    }
+
+    void testEnterpriseSecurityHardwareAndDiagnostics() {
+        // 1. DPAPI secret protection at rest + legacy plaintext migration compatibility
+        const QString plainSecret = QStringLiteral("enterprise-secret-value-2026");
+        const QString protectedVal = AppSettings::protectSecretForLocalStorage(plainSecret);
+        QVERIFY(protectedVal.startsWith(QStringLiteral("dpapi:v1:")));
+        QVERIFY(protectedVal != plainSecret);
+        QCOMPARE(AppSettings::unprotectSecretFromLocalStorage(protectedVal), plainSecret);
+        QCOMPARE(AppSettings::unprotectSecretFromLocalStorage(QStringLiteral("legacy-plain-456")),
+                 QStringLiteral("legacy-plain-456"));
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString cfgPath = tempDir.filePath(QStringLiteral("dpapi_settings.json"));
+        AppSettings::instance().initialize(cfgPath);
+        AppConfig cfg = AppSettings::instance().config();
+        cfg.defaultVideoEncoder = VideoEncoderBackend::NvencH264;
+        for (auto& prof : cfg.aiProfiles) {
+            if (prof.id == QStringLiteral("dashscope-qwen-omni")) {
+                prof.apiKey = plainSecret;
+            }
+        }
+        AppSettings::instance().updateConfig(cfg);
+
+        QFile diskFile(cfgPath);
+        QVERIFY(diskFile.open(QIODevice::ReadOnly));
+        const QByteArray rawDiskBytes = diskFile.readAll();
+        QVERIFY(!rawDiskBytes.contains("enterprise-secret-value-2026"));
+        QVERIFY(rawDiskBytes.contains("dpapi:v1:"));
+
+        AppSettings::instance().initialize(cfgPath);
+        QCOMPARE(AppSettings::instance().config().defaultVideoEncoder, VideoEncoderBackend::NvencH264);
+        QCOMPARE(AppSettings::instance().findProfileById(QStringLiteral("dashscope-qwen-omni"))->apiKey, plainSecret);
+
+        // 2. Log secret redaction
+        const QString fakeAkid = QStringLiteral("AK") + QStringLiteral("IDLOCALTEST99887766");
+        const QString fakeSk = QStringLiteral("sk") + QStringLiteral("-localunittesttoken998877");
+        const QString rawLog = QStringLiteral(
+            "HTTP fail Authorization: Bearer secret_token_999111 {\"apiKey\":\"my-secret-abc\"} %1 %2 path=C:/a/b.mp4")
+            .arg(fakeAkid, fakeSk);
+        const QString redacted = AppLogger::redactSensitiveText(rawLog);
+        QVERIFY(!redacted.contains(QStringLiteral("secret_token_999111")));
+        QVERIFY(!redacted.contains(QStringLiteral("my-secret-abc")));
+        QVERIFY(!redacted.contains(fakeAkid));
+        QVERIFY(!redacted.contains(fakeSk));
+        QVERIFY(redacted.contains(QStringLiteral("***REDACTED***")));
+        QVERIFY(redacted.contains(QStringLiteral("C:/a/b.mp4")));
+
+        // 3. Hardware video encoder parser & FFmpeg command generation + MP4 audio compat
+        const auto parsedEncs = TranscodeQueueManager::parseAvailableVideoEncoders(
+            QStringLiteral("V..... libx264\nV....D h264_nvenc\nV..... h264_qsv\nV..... h264_amf\n"));
+        QCOMPARE(parsedEncs.size(), std::size_t(4));
+        QVERIFY(std::find(parsedEncs.begin(), parsedEncs.end(), VideoEncoderBackend::NvencH264) != parsedEncs.end());
+        QVERIFY(std::find(parsedEncs.begin(), parsedEncs.end(), VideoEncoderBackend::QsvH264) != parsedEncs.end());
+        QVERIFY(std::find(parsedEncs.begin(), parsedEncs.end(), VideoEncoderBackend::AmfH264) != parsedEncs.end());
+
+        QVERIFY(!TranscodeQueueManager::isMp4CopyCompatibleAudioCodec(QStringLiteral("opus"), QStringLiteral("webm")));
+        QVERIFY(!TranscodeQueueManager::isMp4CopyCompatibleAudioCodec(QStringLiteral("pcm_s16le"), QStringLiteral("avi")));
+        QVERIFY(TranscodeQueueManager::isMp4CopyCompatibleAudioCodec(QStringLiteral("aac"), QStringLiteral("mp4")));
+
+        ConvertTask nvTask;
+        nvTask.taskId = QStringLiteral("hw-nv-1");
+        nvTask.sourcePath = QStringLiteral("E:/demo.webm");
+        nvTask.outputPath = QStringLiteral("E:/demo_sub.mp4");
+        nvTask.preset.exportMode = ExportMode::VideoBurnSubtitles;
+        nvTask.preset.subtitleFilePath = QStringLiteral("E:/demo.srt");
+        nvTask.preset.videoEncoder = VideoEncoderBackend::NvencH264;
+        nvTask.preset.videoQuality = VideoQualityPreset::HighQuality;
+        nvTask.preset.sourceAudioCodec = QStringLiteral("opus");
+
+        const QString nvCmd = TranscodeQueueManager::buildFfmpegArgs(nvTask, QStringLiteral("E:/tmp_out.mp4")).join(QLatin1Char(' '));
+        QVERIFY(nvCmd.contains(QStringLiteral("-c:v h264_nvenc")));
+        QVERIFY(nvCmd.contains(QStringLiteral("-pix_fmt yuv420p")));
+        QVERIFY(nvCmd.contains(QStringLiteral("-movflags +faststart")));
+        QVERIFY(nvCmd.contains(QStringLiteral("-c:a aac")));
+        QVERIFY(nvCmd.contains(QStringLiteral("pad=ceil(iw/2)*2:ceil(ih/2)*2")));
+
+        QStandardPaths::setTestModeEnabled(true);
+        QVERIFY(QueuePersistence::saveTasks({nvTask}));
+        const auto loadedTasks = QueuePersistence::loadTasks();
+        QCOMPARE(loadedTasks.size(), std::size_t(1));
+        QCOMPARE(loadedTasks[0].preset.videoEncoder, VideoEncoderBackend::NvencH264);
+        QCOMPARE(loadedTasks[0].preset.sourceAudioCodec, QStringLiteral("opus"));
+        QStandardPaths::setTestModeEnabled(false);
+
+        // 4. End-to-end FFmpeg VideoBurnSubtitles on odd-dimension (321x181) AVI + PCM audio -> valid MP4
+        const QString ffmpegExe = TranscodeQueueManager::findFfmpegExecutable();
+        const QString oddAvi = tempDir.filePath(QStringLiteral("odd_pcm.avi"));
+        const QString subSrt = tempDir.filePath(QStringLiteral("odd.srt"));
+        {
+            QProcess gen;
+            gen.start(ffmpegExe, {
+                QStringLiteral("-y"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("color=c=0x1E293B:s=321x181:d=2:r=24"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("sine=f=440:r=44100:d=2"),
+                QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
+                QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"),
+                QStringLiteral("-shortest"),
+                oddAvi
+            });
+            QVERIFY(gen.waitForFinished(15000));
+            QCOMPARE(gen.exitCode(), 0);
+        }
+        {
+            QFile sf(subSrt);
+            QVERIFY(sf.open(QIODevice::WriteOnly | QIODevice::Text));
+            sf.write("1\n00:00:00,100 --> 00:00:01,500\nOdd Dim MP4 OK\n");
+        }
+        const ProbeResult oddProbe = MediaProbe::probeFile(oddAvi);
+        QVERIFY(oddProbe.success);
+        ConvertTask oddBurnTask;
+        oddBurnTask.assetId = oddProbe.asset.id;
+        oddBurnTask.sourcePath = oddAvi;
+        oddBurnTask.sourceName = oddProbe.asset.fileName;
+        oddBurnTask.preset.exportMode = ExportMode::VideoBurnSubtitles;
+        oddBurnTask.preset.videoEncoder = VideoEncoderBackend::SoftwareX264;
+        oddBurnTask.preset.subtitleFilePath = subSrt;
+        oddBurnTask.preset.sourceAudioCodec = oddProbe.asset.audioTracks.empty()
+                                                  ? QString()
+                                                  : oddProbe.asset.audioTracks[0].codecName;
+        oddBurnTask.preset.outputDir = tempDir.path();
+        oddBurnTask.outputPath = TranscodeQueueManager::resolveFinalOutputPath(oddProbe.asset, oddBurnTask.preset);
+        QVERIFY(oddBurnTask.outputPath.endsWith(QStringLiteral("_sub.mp4")));
+
+        TranscodeQueueManager qMgr;
+        bool oddDone = false;
+        connect(&qMgr, &TranscodeQueueManager::taskFinished, this, [&](const ConvertTask& t) {
+            QVERIFY2(t.status == TaskStatus::Completed, qPrintable(t.errorMessage));
+            oddDone = true;
+        });
+        qMgr.enqueueTasks({oddBurnTask});
+        QTRY_VERIFY_WITH_TIMEOUT(oddDone, 25000);
+        const ProbeResult mp4Out = MediaProbe::probeFile(oddBurnTask.outputPath);
+        QVERIFY(mp4Out.success);
+        QVERIFY(mp4Out.asset.videoTrack.has_value());
+        QCOMPARE(mp4Out.asset.videoTrack->width % 2, 0);
+        QCOMPARE(mp4Out.asset.videoTrack->height % 2, 0);
+        QVERIFY(mp4Out.asset.hasAudio);
+
+        // 5. CrashReporter diagnostic bundle (.txt and .zip)
+        CrashReporter::install(tempDir.filePath(QStringLiteral("crashes")));
+        const QString diagTxt = tempDir.filePath(QStringLiteral("diag.txt"));
+        const QString diagZip = tempDir.filePath(QStringLiteral("diag.zip"));
+        QString diagErr;
+        QVERIFY2(CrashReporter::createDiagnosticBundle(diagTxt, &diagErr), qPrintable(diagErr));
+        QVERIFY(QFileInfo(diagTxt).size() > 100);
+        QVERIFY2(CrashReporter::createDiagnosticBundle(diagZip, &diagErr), qPrintable(diagErr));
+        QVERIFY(QFileInfo(diagZip).size() > 100);
+
+        // 6. Settings dirty diff helper (areSettingFieldsEqual)
+        AppConfig baseCfg = AppSettings::instance().config();
+        AppConfig sameCfg = baseCfg;
+        sameCfg.windowGeometryBase64 = QStringLiteral("layout_diff_ignored");
+        QVERIFY(AppSettings::areSettingFieldsEqual(baseCfg, sameCfg));
+
+        AppConfig modCfg = baseCfg;
+        modCfg.seekStepSec = (baseCfg.seekStepSec == 5) ? 10 : 5;
+        QVERIFY(!AppSettings::areSettingFieldsEqual(baseCfg, modCfg));
+
+        AppConfig modStyleCfg = baseCfg;
+        modStyleCfg.defaultBurnStyle.backgroundColorHex = QStringLiteral("#123456");
+        QVERIFY(!AppSettings::areSettingFieldsEqual(baseCfg, modStyleCfg));
+    }
+
+    void testV31StabilityAiBatchingAndVideoFilters() {
+        // 1. Transient HTTP/network retry classifier
+        QVERIFY(AiSpeechService::isTransientHttpFailure(429, QNetworkReply::UnknownNetworkError));
+        QVERIFY(AiSpeechService::isTransientHttpFailure(502, QNetworkReply::InternalServerError));
+        QVERIFY(AiSpeechService::isTransientHttpFailure(503, QNetworkReply::ServiceUnavailableError));
+        QVERIFY(AiSpeechService::isTransientHttpFailure(0, QNetworkReply::TimeoutError));
+        QVERIFY(!AiSpeechService::isTransientHttpFailure(400, QNetworkReply::ProtocolInvalidOperationError));
+        QVERIFY(!AiSpeechService::isTransientHttpFailure(401, QNetworkReply::AuthenticationRequiredError));
+        QVERIFY(!AiSpeechService::isTransientHttpFailure(403, QNetworkReply::ContentAccessDenied));
+
+        // 2. LLM subtitle batching
+        std::vector<SubtitleSegment> manySubs;
+        for (int i = 0; i < 125; ++i) {
+            SubtitleSegment s;
+            s.index = i + 1;
+            s.startSec = i * 2.0;
+            s.endSec = i * 2.0 + 1.5;
+            s.text = QStringLiteral("Line %1 content").arg(i + 1);
+            manySubs.push_back(std::move(s));
+        }
+        const auto batches = AiSpeechService::splitSubtitleBatches(manySubs, 50, 50000);
+        QCOMPARE(batches.size(), std::size_t(3));
+        QCOMPARE(batches[0].size(), std::size_t(50));
+        QCOMPARE(batches[1].size(), std::size_t(50));
+        QCOMPARE(batches[2].size(), std::size_t(25));
+        QCOMPARE(batches[2].back().text, QStringLiteral("Line 125 content"));
+
+        // 3. ConcatKeepVideo applies aresample=48000, DSP filters, and even-dimension pad
+        ConvertTask concatVid;
+        concatVid.sourcePath = QStringLiteral("E:/clip.mp4");
+        concatVid.expectedDurationSec = 10.0;
+        concatVid.preset.exportMode = ExportMode::ConcatKeepVideo;
+        concatVid.preset.highpassEnabled = true;
+        concatVid.preset.denoiseAudio = true;
+        concatVid.preset.keepSegments = {
+            {QStringLiteral("s1"), QStringLiteral("A"), 0.0, 4.0, false},
+            {QStringLiteral("s2"), QStringLiteral("B"), 6.0, 12.0, false}
+        };
+        const QString concatScript = TranscodeQueueManager::buildConcatFilterScript(concatVid, true);
+        QVERIFY(concatScript.contains(QStringLiteral("aresample=48000:async=1")));
+        QVERIFY(concatScript.contains(QStringLiteral("highpass=f=80")));
+        QVERIFY(concatScript.contains(QStringLiteral("afftdn=nf=-25")));
+        QVERIFY(concatScript.contains(QStringLiteral("pad=ceil(iw/2)*2:ceil(ih/2)*2[outv]")));
+
+        // 4. SpliceFilesVideo preserves source FPS and uses 48kHz audio + QueuePersistence round-trip
+        ConvertTask spliceVid;
+        spliceVid.taskId = QStringLiteral("splice-60fps");
+        spliceVid.sourcePath = QStringLiteral("E:/a.mp4");
+        spliceVid.outputPath = QStringLiteral("E:/a_splice.mp4");
+        spliceVid.preset.exportMode = ExportMode::SpliceFilesVideo;
+        spliceVid.preset.spliceSources = {
+            {QStringLiteral("E:/a.mp4"), QStringLiteral("a.mp4"), 0, 5.0, true, true, 1920, 1080, 60.0},
+            {QStringLiteral("E:/b.mp4"), QStringLiteral("b.mp4"), 0, 4.0, true, true, 1920, 1080, 60.0}
+        };
+        const QString spliceScript = TranscodeQueueManager::buildSpliceFilterScript(spliceVid);
+        QVERIFY(spliceScript.contains(QStringLiteral("fps=60")));
+        QVERIFY(spliceScript.contains(QStringLiteral("aresample=48000:async=1")));
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString qPath = tempDir.filePath(QStringLiteral("atomic_q.json"));
+        QVERIFY(QueuePersistence::saveTasks({spliceVid}, qPath));
+        QVERIFY(!QFileInfo::exists(qPath + QStringLiteral(".tmp")));
+        const auto loadedSplice = QueuePersistence::loadTasks(qPath);
+        QCOMPARE(loadedSplice.size(), std::size_t(1));
+        QCOMPARE(loadedSplice[0].preset.spliceSources.size(), std::size_t(2));
+        QCOMPARE(loadedSplice[0].preset.spliceSources[0].videoFps, 60.0);
+
+        // 5. WhisperModelDownloader catalog includes medium and large-v3-turbo
+        const auto catalog = WhisperModelDownloader::catalog();
+        bool hasMedium = false;
+        bool hasTurbo = false;
+        for (const auto& entry : catalog) {
+            if (entry.id == QStringLiteral("medium")) hasMedium = true;
+            if (entry.id == QStringLiteral("large-v3-turbo")) hasTurbo = true;
+        }
+        QVERIFY(hasMedium);
+        QVERIFY(hasTurbo);
+
+        // 6. CrashReporter dump retention cap (max 5 dumps kept)
+        const QString crashDir = tempDir.filePath(QStringLiteral("crash_cap"));
+        QDir().mkpath(crashDir);
+        for (int i = 0; i < 7; ++i) {
+            QFile df(QDir(crashDir).filePath(QStringLiteral("crash_20260101_00000%1.dmp").arg(i)));
+            QVERIFY(df.open(QIODevice::WriteOnly));
+            df.write("dmp");
+            df.close();
+            QTest::qWait(15);
+        }
+        CrashReporter::install(crashDir);
+        const QFileInfoList remaining = QDir(crashDir).entryInfoList({QStringLiteral("crash_*.dmp")}, QDir::Files);
+        QVERIFY(remaining.size() <= 5);
+    }
+
+    void testV32ProjectHevcLoudnormAndThumbnails() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        // 1. ProjectFile (.mwb) atomic save & load round-trip
+        ProjectDocument doc;
+        doc.mediaPaths = {QStringLiteral("E:/demo/a.mp4"), QStringLiteral("E:/demo/b.wav")};
+        doc.activeFilePath = QStringLiteral("E:/demo/a.mp4");
+        doc.activeAudioIndex = 1;
+        doc.clipRegion = {true, 1.25, 9.75};
+        SegmentMarker s1;
+        s1.id = QStringLiteral("seg_1");
+        s1.startSec = 0.5;
+        s1.endSec = 4.0;
+        s1.label = QStringLiteral("Intro");
+        s1.muted = false;
+        SegmentMarker s2;
+        s2.id = QStringLiteral("seg_2");
+        s2.startSec = 6.0;
+        s2.endSec = 9.5;
+        s2.label = QStringLiteral("Main");
+        s2.muted = true;
+        doc.segments = {s1, s2};
+        doc.subtitles = {
+            {1, 0.8, 2.4, QStringLiteral("Hello V3.2")},
+            {2, 6.2, 8.9, QStringLiteral("Project Saved")}
+        };
+        doc.subtitleStyle.fontName = QStringLiteral("Microsoft YaHei");
+        doc.subtitleStyle.fontSize = 26;
+        doc.subtitleStyle.alignment = 8;
+        doc.playbackRate = 1.5;
+
+        const QString projPath = tempDir.filePath(QStringLiteral("session.mwb"));
+        QString err;
+        QVERIFY2(ProjectFile::save(projPath, doc, &err), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(projPath + QStringLiteral(".tmp")));
+
+        const auto loadedOpt = ProjectFile::load(projPath, &err);
+        QVERIFY2(loadedOpt.has_value(), qPrintable(err));
+        QCOMPARE(loadedOpt->mediaPaths, doc.mediaPaths);
+        QCOMPARE(loadedOpt->activeFilePath, doc.activeFilePath);
+        QCOMPARE(loadedOpt->activeAudioIndex, 1);
+        QVERIFY(loadedOpt->clipRegion.enabled);
+        QVERIFY(std::abs(loadedOpt->clipRegion.startSec - 1.25) < 1e-4);
+        QCOMPARE(loadedOpt->segments.size(), std::size_t(2));
+        QCOMPARE(loadedOpt->segments[1].muted, true);
+        QCOMPARE(loadedOpt->subtitles.size(), std::size_t(2));
+        QCOMPARE(loadedOpt->subtitles[0].text, QStringLiteral("Hello V3.2"));
+        QCOMPARE(loadedOpt->subtitleStyle.fontSize, 26);
+        QCOMPARE(loadedOpt->subtitleStyle.alignment, 8);
+        QVERIFY(std::abs(loadedOpt->playbackRate - 1.5) < 1e-4);
+
+        // 2. H.265 / HEVC encoder args & MP4 hvc1 tag
+        ConvertTask hevcTask;
+        hevcTask.sourcePath = tempDir.filePath(QStringLiteral("in.mp4"));
+        hevcTask.outputPath = tempDir.filePath(QStringLiteral("out_hevc.mp4"));
+        hevcTask.preset.exportMode = ExportMode::VideoBurnSubtitles;
+        hevcTask.preset.subtitleFilePath = tempDir.filePath(QStringLiteral("sub.srt"));
+        hevcTask.preset.videoEncoder = VideoEncoderBackend::SoftwareX265;
+        const QStringList x265Args = TranscodeQueueManager::buildFfmpegArgs(hevcTask, hevcTask.outputPath);
+        QVERIFY(x265Args.contains(QStringLiteral("libx265")));
+        QVERIFY(x265Args.contains(QStringLiteral("-tag:v")));
+        QVERIFY(x265Args.contains(QStringLiteral("hvc1")));
+
+        hevcTask.preset.videoEncoder = VideoEncoderBackend::NvencHevc;
+        const QStringList nvHevcArgs = TranscodeQueueManager::buildFfmpegArgs(hevcTask, hevcTask.outputPath);
+        QVERIFY(nvHevcArgs.contains(QStringLiteral("hevc_nvenc")));
+        QVERIFY(nvHevcArgs.contains(QStringLiteral("hvc1")));
+
+        // 3. Two-pass broadcast loudnorm JSON parser
+        const QString fakeStderr = QStringLiteral(
+            "[Parsed_loudnorm_0 @ 000001] {\n"
+            "  \"input_i\" : \"-21.34\",\n"
+            "  \"input_tp\" : \"-2.15\",\n"
+            "  \"input_lra\" : \"5.80\",\n"
+            "  \"input_thresh\" : \"-31.90\",\n"
+            "  \"target_offset\" : \"0.42\"\n"
+            "}\n");
+        const QString pass2Filter = TranscodeQueueManager::parseLoudnormTwoPassFilter(fakeStderr, LoudnessStandard::BroadcastMinus23);
+        QVERIFY(pass2Filter.contains(QStringLiteral("loudnorm=I=-23:TP=-1.0:LRA=7")));
+        QVERIFY(pass2Filter.contains(QStringLiteral("measured_I=-21.34")));
+        QVERIFY(pass2Filter.contains(QStringLiteral("measured_TP=-2.15")));
+        QVERIFY(pass2Filter.contains(QStringLiteral("linear=true")));
+
+        // 4. Video thumbnail extraction via libswscale in MediaProbe
+        const QString mp4Path = tempDir.filePath(QStringLiteral("thumb_test.mp4"));
+        const QString ffmpegExe = TranscodeQueueManager::findFfmpegExecutable();
+        QProcess gen;
+        gen.start(ffmpegExe, {
+            QStringLiteral("-y"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("testsrc=duration=1.5:size=320x180:rate=25"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("sine=frequency=440:duration=1.5"),
+            QStringLiteral("-c:v"), QStringLiteral("libx264"),
+            QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+            QStringLiteral("-c:a"), QStringLiteral("aac"),
+            QStringLiteral("-shortest"),
+            mp4Path
+        });
+        QVERIFY(gen.waitForFinished(15000));
+        QCOMPARE(gen.exitCode(), 0);
+
+        const ProbeResult probed = MediaProbe::probeFile(mp4Path);
+        QVERIFY2(probed.success, qPrintable(probed.errorMessage));
+        QCOMPARE(probed.asset.kind, MediaKind::Video);
+        QVERIFY(!probed.coverArt.isNull());
+        QCOMPARE(probed.coverArt.width(), 128);
+        QCOMPARE(probed.coverArt.height(), 72);
+
+        // 5. UiTheme persistence round-trip
+        AppSettings::instance().initialize();
+        const AppConfig origCfg = AppSettings::instance().config();
+        AppConfig toggled = origCfg;
+        toggled.uiTheme = UiTheme::LightStudio;
+        AppSettings::instance().updateConfig(toggled);
+        QCOMPARE(AppSettings::instance().config().uiTheme, UiTheme::LightStudio);
+        AppSettings::instance().updateConfig(origCfg);
+    }
+
+    void testTab4SettingsNamingAndArchiving() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        // 1. Output naming template formatting & illegal character sanitization
+        QCOMPARE(TranscodeQueueManager::formatOutputBaseName(
+                     QStringLiteral("演讲录音"), QStringLiteral("_clip"), QStringLiteral("mp3"), QStringLiteral("{name}")),
+                 QStringLiteral("演讲录音_clip"));
+
+        const QString formatted = TranscodeQueueManager::formatOutputBaseName(
+            QStringLiteral("产品发布会"), QStringLiteral("_sub"), QStringLiteral("mp4"),
+            QStringLiteral("{name}_{mode}_{format}"));
+        QCOMPARE(formatted, QStringLiteral("产品发布会_sub_mp4"));
+
+        const QString sanitized = TranscodeQueueManager::formatOutputBaseName(
+            QStringLiteral("test"), QString(), QStringLiteral("mp3"),
+            QStringLiteral("{name}:bad*char?"));
+        QVERIFY(!sanitized.contains(QLatin1Char(':')));
+        QVERIFY(!sanitized.contains(QLatin1Char('*')));
+        QVERIFY(!sanitized.contains(QLatin1Char('?')));
+
+        // 2. Settings persistence + Audio/Video subfolder archiving
+        AppSettings::instance().initialize();
+        const AppConfig orig = AppSettings::instance().config();
+
+        AppConfig cfg = orig;
+        cfg.shortcutPreset = ShortcutPreset::CapCutStyle;
+        cfg.autosaveIntervalMin = 5;
+        cfg.autoRestoreLastProject = true;
+        cfg.beepOnQueueFinished = false;
+        cfg.openFolderOnQueueFinished = true;
+        cfg.outputNameTemplate = QStringLiteral("{name}_{format}");
+        cfg.organizeOutputByMediaKind = true;
+        cfg.logRetentionDays = 30;
+        AppSettings::instance().updateConfig(cfg);
+
+        QCOMPARE(AppSettings::instance().config().shortcutPreset, ShortcutPreset::CapCutStyle);
+        QCOMPARE(AppSettings::instance().config().autosaveIntervalMin, 5);
+        QCOMPARE(AppSettings::instance().config().organizeOutputByMediaKind, true);
+
+        MediaAsset asset;
+        asset.filePath = tempDir.filePath(QStringLiteral("demo.mp4"));
+        TranscodePreset audioPreset;
+        audioPreset.exportMode = ExportMode::AudioOnly;
+        audioPreset.format = AudioOutputFormat::MP3;
+        audioPreset.outputDir = tempDir.path();
+        const QString audioOut = TranscodeQueueManager::resolveFinalOutputPath(asset, audioPreset);
+        QVERIFY(QDir::fromNativeSeparators(audioOut).endsWith(QStringLiteral("/Audio/demo_mp3.mp3")));
+
+        TranscodePreset videoPreset;
+        videoPreset.exportMode = ExportMode::VideoBurnSubtitles;
+        videoPreset.outputDir = tempDir.path();
+        const QString videoOut = TranscodeQueueManager::resolveFinalOutputPath(asset, videoPreset);
+        QVERIFY(QDir::fromNativeSeparators(videoOut).endsWith(QStringLiteral("/Video/demo_mp4.mp4")));
+
+        // 3. ByExportType automatic subfolder routing
+        cfg.outputArchiveMode = OutputArchiveMode::ByExportType;
+        cfg.outputNameTemplate = QStringLiteral("{name}");
+        AppSettings::instance().updateConfig(cfg);
+        const QString byTypeAudio = TranscodeQueueManager::resolveFinalOutputPath(asset, audioPreset);
+        const QString byTypeSub = TranscodeQueueManager::resolveFinalOutputPath(asset, videoPreset);
+        QVERIFY(QDir::fromNativeSeparators(byTypeAudio).endsWith(QStringLiteral("/音频导出/demo.mp3")));
+        QVERIFY(QDir::fromNativeSeparators(byTypeSub).endsWith(QStringLiteral("/字幕烧录/demo_sub.mp4")));
+
+        // 4. CustomPerExportType independent directories per export type
+        cfg.outputArchiveMode = OutputArchiveMode::CustomPerExportType;
+        cfg.outputDirAudio = tempDir.filePath(QStringLiteral("MyAudios"));
+        cfg.outputDirSubtitleBurn = tempDir.filePath(QStringLiteral("MyBurnedSubs"));
+        AppSettings::instance().updateConfig(cfg);
+        const QString customAudio = TranscodeQueueManager::resolveFinalOutputPath(asset, audioPreset);
+        const QString customSub = TranscodeQueueManager::resolveFinalOutputPath(asset, videoPreset);
+        QVERIFY(QDir::fromNativeSeparators(customAudio).endsWith(QStringLiteral("/MyAudios/demo.mp3")));
+        QVERIFY(QDir::fromNativeSeparators(customSub).endsWith(QStringLiteral("/MyBurnedSubs/demo_sub.mp4")));
+
+        AppSettings::instance().updateConfig(orig);
+    }
+
+    void testV34VideoTransformsSoftSubsGifAndTwoPassLoudnorm() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString ffmpegExe = TranscodeQueueManager::findFfmpegExecutable();
+
+        // 1. Parse FFmpeg EBU R128 JSON report & build Two-Pass linear loudnorm filter
+        const QString sampleStderr = QStringLiteral(
+            "[Parsed_loudnorm_0 @ 000001] \n{\n"
+            "  \"input_i\" : \"-18.42\",\n"
+            "  \"input_tp\" : \"-2.10\",\n"
+            "  \"input_lra\" : \"6.30\",\n"
+            "  \"input_thresh\" : \"-29.10\",\n"
+            "  \"output_i\" : \"-16.01\",\n"
+            "  \"output_tp\" : \"-1.50\",\n"
+            "  \"output_lra\" : \"5.90\",\n"
+            "  \"output_thresh\" : \"-26.50\",\n"
+            "  \"normalization_type\" : \"dynamic\",\n"
+            "  \"target_offset\" : \"2.42\"\n"
+            "}\n");
+        const LoudnessReport parsed = TranscodeQueueManager::parseLoudnormReport(sampleStderr);
+        QVERIFY(parsed.success);
+        QVERIFY(std::abs(parsed.integratedLufs - (-18.42)) < 1e-3);
+        QVERIFY(std::abs(parsed.truePeakDbtp - (-2.10)) < 1e-3);
+        QVERIFY(std::abs(parsed.loudnessRangeLu - 6.30) < 1e-3);
+        QVERIFY(std::abs(parsed.thresholdLufs - (-29.10)) < 1e-3);
+
+        const QString twoPassFilter = TranscodeQueueManager::parseLoudnormTwoPassFilter(
+            sampleStderr, LoudnessStandard::PodcastOrWebMinus16);
+        TranscodePreset twoPassPreset;
+        twoPassPreset.normalizeLoudness = true;
+        twoPassPreset.twoPassLoudnorm = true;
+        twoPassPreset.loudnessStandard = LoudnessStandard::PodcastOrWebMinus16;
+        const QString linearFilter =
+            buildAudioDspFilters(twoPassPreset, 10.0, true, twoPassFilter).join(QLatin1Char(','));
+        QVERIFY(linearFilter.contains(QStringLiteral("measured_I=-18.42")));
+        QVERIFY(linearFilter.contains(QStringLiteral("measured_TP=-2.10")));
+        QVERIFY(linearFilter.contains(QStringLiteral("offset=2.42")));
+        QVERIFY(linearFilter.contains(QStringLiteral("linear=true")));
+
+        // 2. FFmpeg args verification for VideoTranscodeTransform, VideoToGif, VideoSoftSubtitles
+        const QString pngPath = tempDir.filePath(QStringLiteral("wm.png"));
+        QImage wm(24, 24, QImage::Format_ARGB32);
+        wm.fill(QColor(255, 255, 255, 220));
+        QVERIFY(wm.save(pngPath));
+
+        ConvertTask xfTask;
+        xfTask.sourcePath = QStringLiteral("E:/in.mp4");
+        xfTask.outputPath = tempDir.filePath(QStringLiteral("out_xf.mp4"));
+        xfTask.preset.exportMode = ExportMode::VideoTranscodeTransform;
+        xfTask.preset.targetVideoWidth = 1280;
+        xfTask.preset.targetVideoHeight = 720;
+        xfTask.preset.targetVideoFps = 30.0;
+        xfTask.preset.videoRotateDegrees = 90;
+        xfTask.preset.watermarkImagePath = pngPath;
+        xfTask.preset.watermarkCorner = 3;
+        xfTask.preset.watermarkOpacity = 0.7;
+        const QStringList xfArgs = TranscodeQueueManager::buildFfmpegArgs(xfTask, xfTask.outputPath);
+        const QString xfJoined = xfArgs.join(QLatin1Char(' '));
+        QVERIFY(xfArgs.contains(QStringLiteral("-filter_complex")));
+        QVERIFY(xfJoined.contains(QStringLiteral("transpose=1")));
+        QVERIFY(xfJoined.contains(QStringLiteral("scale=1280:720")));
+        QVERIFY(xfJoined.contains(QStringLiteral("fps=30")));
+        QVERIFY(xfJoined.contains(QStringLiteral("overlay=W-w-20:H-h-20")));
+
+        ConvertTask gifTask;
+        gifTask.sourcePath = QStringLiteral("E:/in.mp4");
+        gifTask.outputPath = tempDir.filePath(QStringLiteral("out.gif"));
+        gifTask.preset.exportMode = ExportMode::VideoToGif;
+        gifTask.preset.targetVideoWidth = 480;
+        gifTask.preset.targetVideoFps = 12.0;
+        const QStringList gifArgs = TranscodeQueueManager::buildFfmpegArgs(gifTask, gifTask.outputPath);
+        const QString gifJoined = gifArgs.join(QLatin1Char(' '));
+        QVERIFY(gifArgs.contains(QStringLiteral("-an")));
+        QVERIFY(gifJoined.contains(QStringLiteral("palettegen")));
+        QVERIFY(gifJoined.contains(QStringLiteral("paletteuse")));
+
+        ConvertTask softSubTask;
+        softSubTask.sourcePath = QStringLiteral("E:/in.mp4");
+        softSubTask.outputPath = tempDir.filePath(QStringLiteral("out_softsub.mp4"));
+        softSubTask.preset.exportMode = ExportMode::VideoSoftSubtitles;
+        softSubTask.preset.subtitleFilePath = tempDir.filePath(QStringLiteral("sub.srt"));
+        const QStringList softArgs = TranscodeQueueManager::buildFfmpegArgs(softSubTask, softSubTask.outputPath);
+        QVERIFY(softArgs.contains(QStringLiteral("-c:v")));
+        QVERIFY(softArgs.contains(QStringLiteral("copy")));
+        QVERIFY(softArgs.contains(QStringLiteral("mov_text")));
+
+        // 3. QueuePersistence round-trip for V3.4 preset fields
+        QStandardPaths::setTestModeEnabled(true);
+        xfTask.taskId = QStringLiteral("v34-persist-1");
+        xfTask.preset.twoPassLoudnorm = true;
+        xfTask.preset.softSubPreferMkv = true;
+        QVERIFY(QueuePersistence::saveTasks({xfTask}));
+        const auto reloaded = QueuePersistence::loadTasks();
+        QCOMPARE(reloaded.size(), std::size_t(1));
+        QCOMPARE(reloaded[0].preset.exportMode, ExportMode::VideoTranscodeTransform);
+        QCOMPARE(reloaded[0].preset.targetVideoWidth, 1280);
+        QCOMPARE(reloaded[0].preset.targetVideoHeight, 720);
+        QCOMPARE(reloaded[0].preset.videoRotateDegrees, 90);
+        QCOMPARE(reloaded[0].preset.twoPassLoudnorm, true);
+        QCOMPARE(reloaded[0].preset.softSubPreferMkv, true);
+        QStandardPaths::setTestModeEnabled(false);
+
+        // 4. Real FFmpeg E2E: build MKV with embedded SRT, probe track, extract SRT, measure loudness, run GIF & 2-pass loudnorm
+        const QString srcMp4 = tempDir.filePath(QStringLiteral("src_v34.mp4"));
+        const QString srcSrt = tempDir.filePath(QStringLiteral("src_v34.srt"));
+        const QString srcMkv = tempDir.filePath(QStringLiteral("src_v34_sub.mkv"));
+        {
+            QFile sf(srcSrt);
+            QVERIFY(sf.open(QIODevice::WriteOnly | QIODevice::Text));
+            sf.write("1\n00:00:00,200 --> 00:00:01,600\nHello V34 Soft Sub\n\n");
+        }
+        {
+            QProcess p;
+            p.start(ffmpegExe, {
+                QStringLiteral("-y"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("color=c=#1e293b:s=320x180:d=2:r=20"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("sine=frequency=440:sample_rate=44100:duration=2"),
+                QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
+                QStringLiteral("-c:a"), QStringLiteral("aac"),
+                QStringLiteral("-shortest"),
+                srcMp4
+            });
+            QVERIFY(p.waitForFinished(15000));
+            QCOMPARE(p.exitCode(), 0);
+        }
+        {
+            QProcess p;
+            p.start(ffmpegExe, {
+                QStringLiteral("-y"),
+                QStringLiteral("-i"), srcMp4,
+                QStringLiteral("-i"), srcSrt,
+                QStringLiteral("-c:v"), QStringLiteral("copy"),
+                QStringLiteral("-c:a"), QStringLiteral("copy"),
+                QStringLiteral("-c:s"), QStringLiteral("srt"),
+                srcMkv
+            });
+            QVERIFY(p.waitForFinished(15000));
+            QCOMPARE(p.exitCode(), 0);
+        }
+
+        const ProbeResult mkvProbe = MediaProbe::probeFile(srcMkv);
+        QVERIFY2(mkvProbe.success, qPrintable(mkvProbe.errorMessage));
+        QCOMPARE(mkvProbe.asset.subtitleTracks.size(), std::size_t(1));
+
+        QString extractedSrt;
+        QString extractErr;
+        QVERIFY2(TranscodeQueueManager::extractEmbeddedSubtitleToSrt(srcMkv, 0, extractedSrt, &extractErr),
+                 qPrintable(extractErr));
+        QVERIFY(extractedSrt.contains(QStringLiteral("Hello V34 Soft Sub")));
+
+        const LoudnessReport measured = TranscodeQueueManager::measureAudioLoudness(srcMp4, 0);
+        QVERIFY2(measured.success, qPrintable(measured.errorMessage));
+        QVERIFY(measured.integratedLufs < 0.0);
+
+        TranscodeQueueManager q;
+        ConvertTask realGif;
+        realGif.assetId = mkvProbe.asset.id;
+        realGif.sourcePath = srcMp4;
+        realGif.sourceName = QStringLiteral("src_v34.mp4");
+        realGif.preset.exportMode = ExportMode::VideoToGif;
+        realGif.preset.targetVideoWidth = 160;
+        realGif.preset.targetVideoFps = 8.0;
+        realGif.preset.outputDir = tempDir.path();
+        realGif.expectedDurationSec = 2.0;
+        realGif.outputPath = tempDir.filePath(QStringLiteral("e2e.gif"));
+
+        ConvertTask realTwoPass;
+        realTwoPass.assetId = mkvProbe.asset.id;
+        realTwoPass.sourcePath = srcMp4;
+        realTwoPass.sourceName = QStringLiteral("src_v34.mp4");
+        realTwoPass.preset.exportMode = ExportMode::AudioOnly;
+        realTwoPass.preset.format = AudioOutputFormat::MP3;
+        realTwoPass.preset.normalizeLoudness = true;
+        realTwoPass.preset.twoPassLoudnorm = true;
+        realTwoPass.preset.loudnessStandard = LoudnessStandard::PodcastOrWebMinus16;
+        realTwoPass.preset.outputDir = tempDir.path();
+        realTwoPass.expectedDurationSec = 2.0;
+        realTwoPass.outputPath = tempDir.filePath(QStringLiteral("e2e_2pass.mp3"));
+
+        ConvertTask realSoftSub;
+        realSoftSub.assetId = mkvProbe.asset.id;
+        realSoftSub.sourcePath = srcMp4;
+        realSoftSub.sourceName = QStringLiteral("src_v34.mp4");
+        realSoftSub.preset.exportMode = ExportMode::VideoSoftSubtitles;
+        realSoftSub.preset.subtitleFilePath = srcSrt;
+        realSoftSub.preset.softSubPreferMkv = true;
+        realSoftSub.preset.outputDir = tempDir.path();
+        realSoftSub.expectedDurationSec = 2.0;
+        realSoftSub.outputPath = tempDir.filePath(QStringLiteral("e2e_soft.mkv"));
+
+        int doneCnt = 0;
+        connect(&q, &TranscodeQueueManager::taskFinished, this, [&](const ConvertTask& t) {
+            QVERIFY2(t.status == TaskStatus::Completed, qPrintable(t.errorMessage));
+            ++doneCnt;
+        });
+        q.enqueueTasks({realGif, realTwoPass, realSoftSub});
+        QTRY_VERIFY_WITH_TIMEOUT(doneCnt == 3, 30000);
+
+        QFile gifF(realGif.outputPath);
+        QVERIFY(gifF.open(QIODevice::ReadOnly));
+        QVERIFY(gifF.read(4).startsWith("GIF8"));
+
+        const ProbeResult twoPassProbe = MediaProbe::probeFile(realTwoPass.outputPath);
+        QVERIFY(twoPassProbe.success);
+        QCOMPARE(twoPassProbe.asset.kind, MediaKind::Audio);
+
+        const ProbeResult softProbe = MediaProbe::probeFile(realSoftSub.outputPath);
+        QVERIFY(softProbe.success);
+        QCOMPARE(softProbe.asset.subtitleTracks.size(), std::size_t(1));
     }
 };
 

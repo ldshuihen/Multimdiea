@@ -134,10 +134,118 @@ inline QIcon aiSparkle(const QColor& col = QColor(125, 211, 252)) {
 
 inline QIcon settings(const QColor& col = QColor(203, 213, 225)) {
     return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(8.0, 8.0), 2.5, 2.5);
+        p.drawEllipse(QPointF(8.0, 8.0), 5.0, 5.0);
+        // 8 gear teeth
+        p.drawLine(QPointF(8.0, 1.6), QPointF(8.0, 3.0));
+        p.drawLine(QPointF(8.0, 13.0), QPointF(8.0, 14.4));
+        p.drawLine(QPointF(1.6, 8.0), QPointF(3.0, 8.0));
+        p.drawLine(QPointF(13.0, 8.0), QPointF(14.4, 8.0));
+        p.drawLine(QPointF(3.5, 3.5), QPointF(4.6, 4.6));
+        p.drawLine(QPointF(11.4, 11.4), QPointF(12.5, 12.5));
+        p.drawLine(QPointF(12.5, 3.5), QPointF(11.4, 4.6));
+        p.drawLine(QPointF(4.6, 11.4), QPointF(3.5, 12.5));
+    });
+}
+
+inline QIcon projectSave(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(2.5, 2.5, 11.0, 11.0), 1.6, 1.6);
+        p.drawRect(QRectF(4.8, 2.5, 6.4, 3.8));
+        p.drawRect(QRectF(4.5, 8.5, 7.0, 5.0));
+    });
+}
+
+inline QIcon projectOpen(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(2.5, 3.2, 11.0, 9.6), 1.6, 1.6);
+        p.drawLine(QPointF(2.5, 6.4), QPointF(13.5, 6.4));
+        p.drawLine(QPointF(8.0, 8.0), QPointF(8.0, 11.2));
+        p.drawLine(QPointF(6.4, 9.6), QPointF(9.6, 9.6));
+    });
+}
+
+inline QIcon rotateCw(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(3.2, 3.2, 9.6, 9.6), 30 * 16, 285 * 16);
+        p.drawLine(QPointF(12.2, 3.2), QPointF(12.6, 6.4));
+        p.drawLine(QPointF(12.6, 6.4), QPointF(9.4, 6.0));
+    });
+}
+
+inline QIcon camera(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(2.2, 4.6, 11.6, 8.2), 1.6, 1.6);
+        p.drawLine(QPointF(5.5, 4.6), QPointF(6.6, 3.0));
+        p.drawLine(QPointF(6.6, 3.0), QPointF(9.4, 3.0));
+        p.drawLine(QPointF(9.4, 3.0), QPointF(10.5, 4.6));
+        p.drawEllipse(QPointF(8.0, 8.7), 2.2, 2.2);
+    });
+}
+
+inline QIcon pinWindow(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(5.5, 3.0), QPointF(10.5, 3.0));
+        p.drawLine(QPointF(6.2, 3.0), QPointF(5.2, 8.5));
+        p.drawLine(QPointF(9.8, 3.0), QPointF(10.8, 8.5));
+        p.drawLine(QPointF(4.0, 8.5), QPointF(12.0, 8.5));
+        p.drawLine(QPointF(8.0, 8.5), QPointF(8.0, 13.5));
+    });
+}
+
+inline QIcon minimizeWin(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.8, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(3.5, 11.2), QPointF(12.5, 11.2));
+    });
+}
+
+inline QIcon maximizeWin(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(3.0, 3.0, 10.0, 10.0), 1.4, 1.4);
+    });
+}
+
+inline QIcon fullscreenWin(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(2.8, 6.0), QPointF(2.8, 2.8));
+        p.drawLine(QPointF(2.8, 2.8), QPointF(6.0, 2.8));
+        p.drawLine(QPointF(10.0, 2.8), QPointF(13.2, 2.8));
+        p.drawLine(QPointF(13.2, 2.8), QPointF(13.2, 6.0));
+        p.drawLine(QPointF(2.8, 10.0), QPointF(2.8, 13.2));
+        p.drawLine(QPointF(2.8, 13.2), QPointF(6.0, 13.2));
+        p.drawLine(QPointF(10.0, 13.2), QPointF(13.2, 13.2));
+        p.drawLine(QPointF(13.2, 13.2), QPointF(13.2, 10.0));
+    });
+}
+
+inline QIcon themeToggle(const QColor& col = QColor(250, 204, 21)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
         p.setPen(QPen(c, 1.5, Qt::SolidLine, Qt::RoundCap));
         p.setBrush(Qt::NoBrush);
-        p.drawEllipse(QPointF(8.0, 8.0), 3.0, 3.0);
-        p.drawEllipse(QPointF(8.0, 8.0), 5.6, 5.6);
+        p.drawEllipse(QPointF(8.0, 8.0), 3.2, 3.2);
+        p.drawLine(QPointF(8.0, 1.8), QPointF(8.0, 3.2));
+        p.drawLine(QPointF(8.0, 12.8), QPointF(8.0, 14.2));
+        p.drawLine(QPointF(1.8, 8.0), QPointF(3.2, 8.0));
+        p.drawLine(QPointF(12.8, 8.0), QPointF(14.2, 8.0));
+        p.drawLine(QPointF(3.6, 3.6), QPointF(4.7, 4.7));
+        p.drawLine(QPointF(11.3, 11.3), QPointF(12.4, 12.4));
+        p.drawLine(QPointF(12.4, 3.6), QPointF(11.3, 4.7));
+        p.drawLine(QPointF(4.7, 11.3), QPointF(3.6, 12.4));
     });
 }
 

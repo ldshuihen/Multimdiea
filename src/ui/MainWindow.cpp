@@ -8,15 +8,19 @@
 #include "StudioIcons.hpp"
 #include "StudioSplitter.hpp"
 #include "SubtitleDialog.hpp"
+#include "ThemePalette.hpp"
 #include "WaveformWidget.hpp"
 #include "core/AppLogger.hpp"
 #include "core/AppSettings.hpp"
+#include "core/ProjectFile.hpp"
 #include "core/SpeechTranscriber.hpp"
 #include "core/TimelineOps.hpp"
 
 #include <QApplication>
 #include <QButtonGroup>
+#include <QClipboard>
 #include <QCloseEvent>
+#include <QResizeEvent>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -27,18 +31,22 @@
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProcess>
+#include <QProgressBar>
 #include <QScreen>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -156,14 +164,44 @@ MainWindow::MainWindow(QWidget* parent)
     connect(&m_subOverlayTimer, &QTimer::timeout, this, [this]() {
         refreshLiveVideoSubtitleOverlay(m_pendingOverlayStyle);
     });
+    connect(&m_autosaveTimer, &QTimer::timeout, this, [this]() {
+        saveAutosaveProjectDraft();
+    });
 
     connectSignals();
+    m_toast = new ToastOverlay(this);
     applyAppSettings();
     restoreWorkspaceLayout();
     updatePlaybackButtonsState();
-    applyWindowsDarkTitleBar();
+
+    m_globalQueueWidget = new QWidget(this);
+    auto* gqLay = new QHBoxLayout(m_globalQueueWidget);
+    gqLay->setContentsMargins(4, 0, 4, 0);
+    gqLay->setSpacing(6);
+    m_btnGlobalQueueStatus = new QPushButton(QStringLiteral("队列空闲"), m_globalQueueWidget);
+    m_btnGlobalQueueStatus->setFlat(true);
+    m_btnGlobalQueueStatus->setCursor(Qt::PointingHandCursor);
+    m_btnGlobalQueueStatus->setStyleSheet(QStringLiteral("padding: 1px 6px; font-size: 11px; border: none;"));
+    m_btnGlobalQueueStatus->setToolTip(QStringLiteral("点击快速切换到左侧「转换队列」查看详细任务状态"));
+    m_progGlobalQueue = new QProgressBar(m_globalQueueWidget);
+    m_progGlobalQueue->setRange(0, 100);
+    m_progGlobalQueue->setValue(0);
+    m_progGlobalQueue->setTextVisible(false);
+    m_progGlobalQueue->setFixedSize(110, 8);
+    gqLay->addWidget(m_btnGlobalQueueStatus);
+    gqLay->addWidget(m_progGlobalQueue);
+    m_globalQueueWidget->setVisible(false);
+    statusBar()->addPermanentWidget(m_globalQueueWidget);
+    connect(m_btnGlobalQueueStatus, &QPushButton::clicked, this, [this]() {
+        if (m_leftPanel) {
+            m_leftPanel->setVisible(true);
+            if (m_actToggleLeftPanel) m_actToggleLeftPanel->setChecked(true);
+            m_leftPanel->switchToQueueTab();
+        }
+    });
 
     m_queueMgr.restoreSavedQueue();
+    updateGlobalQueueStatusBar();
     statusBar()->showMessage(QStringLiteral("就绪：支持拖拽或点击上方按钮导入视频与音频文件"));
 }
 
@@ -179,21 +217,237 @@ MainWindow::~MainWindow() {
     }
 }
 
-void MainWindow::applyWindowsDarkTitleBar() {
+void MainWindow::applyWindowsDarkTitleBar(bool useDark) {
 #ifdef Q_OS_WIN
     const HWND hwnd = reinterpret_cast<HWND>(winId());
     if (hwnd) {
-        const BOOL useDark = TRUE;
+        const BOOL val = useDark ? TRUE : FALSE;
         // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win 10 20H1+ / Win 11)
-        DwmSetWindowAttribute(hwnd, 20, &useDark, sizeof(useDark));
+        DwmSetWindowAttribute(hwnd, 20, &val, sizeof(val));
     }
+#else
+    Q_UNUSED(useDark);
 #endif
+}
+
+void MainWindow::refreshThemeIcons(bool light) {
+    const QColor normalCol = mm::theme::iconNormalColor(light);
+    const QColor onAccentCol = mm::theme::iconOnAccentColor();
+
+    if (m_btnImportFiles) m_btnImportFiles->setIcon(mm::icons::importFile(onAccentCol));
+    if (m_btnImportDir) m_btnImportDir->setIcon(mm::icons::folder(normalCol));
+    if (m_btnOpenProj) m_btnOpenProj->setIcon(mm::icons::projectOpen(normalCol));
+    if (m_btnSaveProj) m_btnSaveProj->setIcon(mm::icons::projectSave(normalCol));
+    if (m_btnTopVideoToAudio) m_btnTopVideoToAudio->setIcon(mm::icons::audioWave(onAccentCol));
+    if (m_btnSubtitle) m_btnSubtitle->setIcon(mm::icons::aiSparkle(normalCol));
+    if (m_btnThemeToggle) {
+        m_btnThemeToggle->setIcon(mm::icons::themeToggle(
+            light ? QColor(QStringLiteral("#4f46e5")) : QColor(QStringLiteral("#fbbf24"))));
+    }
+    if (m_btnSettings) m_btnSettings->setIcon(mm::icons::settings(normalCol));
+
+    if (m_btnVideoRotate) m_btnVideoRotate->setIcon(mm::icons::rotateCw(normalCol));
+    if (m_btnVideoSnapshot) m_btnVideoSnapshot->setIcon(mm::icons::camera(normalCol));
+    if (m_btnVideoPin) m_btnVideoPin->setIcon(mm::icons::pinWindow(normalCol));
+    if (m_btnVideoMinimize) m_btnVideoMinimize->setIcon(mm::icons::minimizeWin(normalCol));
+    if (m_btnVideoMaximize) m_btnVideoMaximize->setIcon(mm::icons::maximizeWin(normalCol));
+    if (m_btnVideoFullscreen) m_btnVideoFullscreen->setIcon(mm::icons::fullscreenWin(normalCol));
+
+    if (m_btnBack5) m_btnBack5->setIcon(mm::icons::skipBack(normalCol));
+    if (m_btnPlay) m_btnPlay->setIcon(mm::icons::play(onAccentCol));
+    if (m_btnPause) m_btnPause->setIcon(mm::icons::pause(normalCol));
+    if (m_btnStop) m_btnStop->setIcon(mm::icons::stop(normalCol));
+    if (m_btnFwd5) m_btnFwd5->setIcon(mm::icons::skipFwd(normalCol));
+    if (m_btnLoopRegion) m_btnLoopRegion->setIcon(mm::icons::loopRegion(normalCol));
+    if (m_btnMute) m_btnMute->setIcon(mm::icons::volume(normalCol));
+}
+
+void MainWindow::applyUiTheme(UiTheme theme) {
+    const bool isLight = (theme == UiTheme::LightStudio);
+    const QString qssPath = isLight
+                                ? QStringLiteral(":/styles/light_studio.qss")
+                                : QStringLiteral(":/styles/dark_studio.qss");
+    QFile styleFile(qssPath);
+    if (styleFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        qApp->setStyleSheet(QString::fromUtf8(styleFile.readAll()));
+    }
+    applyWindowsDarkTitleBar(!isLight);
+    if (m_btnThemeToggle) {
+        m_btnThemeToggle->setText(isLight ? QStringLiteral("深色") : QStringLiteral("浅色"));
+        m_btnThemeToggle->setToolTip(isLight
+                                         ? QStringLiteral("切换到专业深空暗色主题 (Dark Obsidian)")
+                                         : QStringLiteral("切换到晨曦浅色工作台主题 (Light Studio)"));
+    }
+    refreshThemeIcons(isLight);
+    if (m_mpvWidget) m_mpvWidget->applyTheme(isLight);
+    if (m_spectrumWidget) m_spectrumWidget->refreshTheme();
+    if (m_waveformWidget) m_waveformWidget->refreshTheme();
+    if (m_leftPanel) m_leftPanel->refreshThemeStyles();
+    if (m_mainVerticalSplit) m_mainVerticalSplit->update();
+    if (m_upperSplit) m_upperSplit->update();
+    if (m_centerSplit) m_centerSplit->update();
+    updateTimelineSelectionInfo();
+}
+
+void MainWindow::showToast(const QString& message, ToastLevel level, int durationMs) {
+    if (m_toast) {
+        m_toast->showToast(message, level, durationMs);
+    }
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    if (m_toast) {
+        m_toast->reposition();
+    }
+}
+
+void MainWindow::onToggleTheme() {
+    AppConfig cfg = AppSettings::instance().config();
+    cfg.uiTheme = (cfg.uiTheme == UiTheme::DarkObsidian)
+                      ? UiTheme::LightStudio
+                      : UiTheme::DarkObsidian;
+    AppSettings::instance().updateConfig(cfg);
+    applyUiTheme(cfg.uiTheme);
+    showToast(cfg.uiTheme == UiTheme::LightStudio
+                  ? QStringLiteral("已切换至浅色明亮主题 (Light Studio)")
+                  : QStringLiteral("已切换至深空专业主题 (Dark Obsidian)"),
+              ToastLevel::Info, 2600);
+}
+
+void MainWindow::onSaveProject() {
+    const QString defaultPath = m_currentProjectPath.isEmpty()
+                                    ? QDir::home().filePath(QStringLiteral("workbench_project.mwb"))
+                                    : m_currentProjectPath;
+    const QString path = QFileDialog::getSaveFileName(
+        this,
+        QStringLiteral("保存工作台工程文件"),
+        defaultPath,
+        QStringLiteral("多媒体工作台工程 (*.mwb);;JSON 文件 (*.json)"));
+    if (path.isEmpty()) return;
+
+    ProjectDocument doc;
+    for (const auto& asset : m_leftPanel->assets()) {
+        doc.mediaPaths << asset.filePath;
+    }
+    if (m_activeAsset) {
+        doc.activeFilePath = m_activeAsset->filePath;
+        doc.activeAudioIndex = m_activeAudioIndex;
+    }
+    doc.clipRegion = m_waveformWidget->clipRegion();
+    doc.segments = m_waveformWidget->segmentMarkers();
+    doc.subtitles = m_workbenchSubtitles;
+    doc.subtitleStyle = m_exportPanel ? m_exportPanel->activeBurnStyle()
+                                      : AppSettings::instance().config().defaultBurnStyle;
+    doc.playbackRate = m_comboSpeed ? m_comboSpeed->currentData().toDouble() : 1.0;
+
+    QString err;
+    if (!ProjectFile::save(path, doc, &err)) {
+        showToast(QStringLiteral("工程保存失败：%1").arg(err), ToastLevel::Error, 4500);
+        return;
+    }
+    m_currentProjectPath = path;
+    statusBar()->showMessage(QStringLiteral("工程已保存：%1").arg(path), 5000);
+    showToast(QStringLiteral("工程已保存：%1").arg(QFileInfo(path).fileName()), ToastLevel::Success, 3200);
+}
+
+void MainWindow::onOpenProject() {
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("打开工作台工程文件"),
+        m_currentProjectPath.isEmpty() ? QString() : QFileInfo(m_currentProjectPath).absolutePath(),
+        QStringLiteral("多媒体工作台工程 (*.mwb);;所有文件 (*.*)"));
+    if (path.isEmpty()) return;
+    loadProjectFromPath(path);
+}
+
+bool MainWindow::loadProjectFromPath(const QString& path) {
+    QString err;
+    const auto loaded = ProjectFile::load(path, &err);
+    if (!loaded.has_value()) {
+        showToast(QStringLiteral("打开工程失败：%1").arg(err), ToastLevel::Error, 5000);
+        return false;
+    }
+
+    const ProjectDocument& doc = *loaded;
+    m_currentProjectPath = path;
+
+    QStringList existingMedia;
+    for (const QString& mp : doc.mediaPaths) {
+        if (QFileInfo::exists(mp)) {
+            existingMedia << mp;
+        }
+    }
+
+    if (!existingMedia.isEmpty()) {
+        m_assetMap.clear();
+        m_coverMap.clear();
+        m_leftPanel->clearAssets();
+
+        MediaAsset activeToLoad;
+        bool foundActive = false;
+        for (const QString& mp : existingMedia) {
+            const ProbeResult res = MediaProbe::probeFile(mp);
+            if (!res.success) continue;
+            m_assetMap.insert(res.asset.id, res.asset);
+            if (!res.coverArt.isNull()) {
+                m_coverMap.insert(res.asset.id, res.coverArt);
+            }
+            const bool isTarget = (!doc.activeFilePath.isEmpty() &&
+                                   QDir::cleanPath(mp) == QDir::cleanPath(doc.activeFilePath));
+            m_leftPanel->addOrSelectAsset(res.asset, isTarget, res.coverArt);
+            if (isTarget || !foundActive) {
+                activeToLoad = res.asset;
+                foundActive = true;
+            }
+        }
+        if (foundActive) {
+            activateAsset(activeToLoad);
+        }
+    }
+
+    if (doc.clipRegion.enabled) {
+        m_waveformWidget->setClipRegion(doc.clipRegion);
+        onClipRegionChanged(doc.clipRegion);
+    }
+    if (!doc.segments.empty()) {
+        m_waveformWidget->setSegmentMarkers(doc.segments);
+        m_exportPanel->setKeepSegments(doc.segments);
+        updateTimelineSelectionInfo();
+    }
+    if (m_exportPanel) {
+        m_exportPanel->setSubtitleBurnStyle(doc.subtitleStyle);
+    }
+    if (!doc.subtitles.empty()) {
+        applyWorkbenchSubtitles(doc.subtitles);
+    }
+    if (m_comboSpeed && doc.playbackRate >= 1.0 && doc.playbackRate <= 3.0) {
+        for (int i = 0; i < m_comboSpeed->count(); ++i) {
+            if (std::abs(m_comboSpeed->itemData(i).toDouble() - doc.playbackRate) < 0.05) {
+                m_comboSpeed->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+
+    statusBar()->showMessage(QStringLiteral("已载入工程：%1（%2 个素材 / %3 段剪辑 / %4 条字幕）")
+                                 .arg(QFileInfo(path).fileName())
+                                 .arg(existingMedia.size())
+                                 .arg(doc.segments.size())
+                                 .arg(doc.subtitles.size()),
+                             6000);
+    showToast(QStringLiteral("已载入工程：%1").arg(QFileInfo(path).fileName()), ToastLevel::Success, 3500);
+    return true;
 }
 
 void MainWindow::setupMenus() {
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("文件(&F)"));
     fileMenu->addAction(QStringLiteral("导入视频 / 音频..."), QKeySequence::Open, this, &MainWindow::onImportFiles);
     fileMenu->addAction(QStringLiteral("导入文件夹..."), this, &MainWindow::onImportFolder);
+    fileMenu->addSeparator();
+    fileMenu->addAction(QStringLiteral("保存工程 (.mwb)..."), QKeySequence::Save, this, &MainWindow::onSaveProject);
+    fileMenu->addAction(QStringLiteral("打开工程 (.mwb)..."), QKeySequence(QStringLiteral("Ctrl+Shift+O")), this, &MainWindow::onOpenProject);
+    fileMenu->addSeparator();
     m_recentMenu = fileMenu->addMenu(QStringLiteral("最近打开"));
     rebuildRecentMenu();
     fileMenu->addSeparator();
@@ -202,7 +456,11 @@ void MainWindow::setupMenus() {
     QMenu* toolsMenu = menuBar()->addMenu(QStringLiteral("工具(&T)"));
     toolsMenu->addAction(QStringLiteral("视频转音频快捷导出..."), this, &MainWindow::onQuickVideoToAudio);
     toolsMenu->addAction(QStringLiteral("静音自动分段检测..."), this, &MainWindow::onRunSilenceDetection);
+    toolsMenu->addAction(QStringLiteral("检测当前音频响度报告 (EBU R128 LUFS / dBTP)..."),
+                         this, &MainWindow::onAnalyzeAudioLoudness);
     toolsMenu->addAction(QStringLiteral("AI 语音转字幕与校对 (Whisper / Qwen)..."), this, &MainWindow::onOpenSubtitleDialog);
+    toolsMenu->addAction(QStringLiteral("提取当前视频内置字幕到工作台..."),
+                         this, &MainWindow::onExtractEmbeddedSubtitle);
     toolsMenu->addAction(QStringLiteral("导入字幕到时间轴与视频预览..."), this, [this]() {
         const QString sub = QFileDialog::getOpenFileName(
             this, QStringLiteral("选择字幕文件"), {}, subtitleFileDialogFilter());
@@ -238,6 +496,22 @@ void MainWindow::setupMenus() {
     m_actToggleRightPanel->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
     connect(m_actToggleRightPanel, &QAction::toggled, this, [this](bool visible) {
         if (m_exportPanel) m_exportPanel->setVisible(visible);
+    });
+
+    m_actToggleTimeline = viewMenu->addAction(QStringLiteral("展开下方音频时间轴"));
+    m_actToggleTimeline->setCheckable(true);
+    m_actToggleTimeline->setChecked(true);
+    m_actToggleTimeline->setShortcut(QKeySequence(QStringLiteral("Ctrl+T")));
+    connect(m_actToggleTimeline, &QAction::toggled, this, [this](bool expanded) {
+        setTimelineCollapsed(!expanded);
+    });
+
+    m_actToggleSpectrum = viewMenu->addAction(QStringLiteral("开启实时声波分析"));
+    m_actToggleSpectrum->setCheckable(true);
+    m_actToggleSpectrum->setChecked(true);
+    m_actToggleSpectrum->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
+    connect(m_actToggleSpectrum, &QAction::toggled, this, [this](bool enabled) {
+        setRealtimeSpectrumEnabled(enabled, true);
     });
 
     viewMenu->addSeparator();
@@ -308,40 +582,44 @@ void MainWindow::rebuildRecentMenu() {
 
 void MainWindow::setupUi() {
     // 1. Top Toolbar
-    auto* toolbar = addToolBar(QStringLiteral("主工具栏"));
+    m_mainToolBar = addToolBar(QStringLiteral("主工具栏"));
+    auto* toolbar = m_mainToolBar;
     toolbar->setMovable(false);
 
-    auto* btnImportFiles = new QPushButton(mm::icons::importFile(), QStringLiteral("导入视频 / 音频"), this);
-    btnImportFiles->setObjectName(QStringLiteral("primaryButton"));
-    btnImportFiles->setIconSize(QSize(14, 14));
-    auto* btnImportDir = new QPushButton(mm::icons::folder(), QStringLiteral("导入文件夹"), this);
-    btnImportDir->setIconSize(QSize(14, 14));
-    toolbar->addWidget(btnImportFiles);
-    toolbar->addWidget(btnImportDir);
+    m_btnImportFiles = new QPushButton(mm::icons::importFile(mm::theme::iconOnAccentColor()), QStringLiteral("导入媒体"), this);
+    m_btnImportFiles->setObjectName(QStringLiteral("primaryButton"));
+    m_btnImportFiles->setIconSize(QSize(14, 14));
+    m_btnImportDir = new QPushButton(mm::icons::folder(), QStringLiteral("导入文件夹"), this);
+    m_btnImportDir->setIconSize(QSize(14, 14));
+    m_btnOpenProj = new QPushButton(mm::icons::projectOpen(), QStringLiteral("打开工程"), this);
+    m_btnOpenProj->setIconSize(QSize(14, 14));
+    m_btnOpenProj->setToolTip(QStringLiteral("打开已保存的 .mwb 工程文件 (Ctrl+Shift+O)"));
+    m_btnSaveProj = new QPushButton(mm::icons::projectSave(), QStringLiteral("保存工程"), this);
+    m_btnSaveProj->setIconSize(QSize(14, 14));
+    m_btnSaveProj->setToolTip(QStringLiteral("将媒体列表、分段、字幕与样式保存为 .mwb 工程文件 (Ctrl+S)"));
+
+    toolbar->addWidget(m_btnImportFiles);
+    toolbar->addWidget(m_btnImportDir);
+    toolbar->addSeparator();
+    toolbar->addWidget(m_btnOpenProj);
+    toolbar->addWidget(m_btnSaveProj);
     toolbar->addSeparator();
 
-    m_btnTopPlay = new QPushButton(mm::icons::play(), QStringLiteral("播放"), this);
-    m_btnTopPlay->setObjectName(QStringLiteral("primaryButton"));
-    m_btnTopPlay->setIconSize(QSize(13, 13));
-    m_btnTopPause = new QPushButton(mm::icons::pause(), QStringLiteral("暂停"), this);
-    m_btnTopPause->setIconSize(QSize(13, 13));
-    m_btnTopStop = new QPushButton(mm::icons::stop(), QStringLiteral("停止"), this);
-    m_btnTopStop->setIconSize(QSize(13, 13));
-    m_btnTopVideoToAudio = new QPushButton(mm::icons::audioWave(), QStringLiteral("视频转音频"), this);
+    m_btnTopVideoToAudio = new QPushButton(mm::icons::audioWave(mm::theme::iconOnAccentColor()), QStringLiteral("视频转音频"), this);
     m_btnTopVideoToAudio->setObjectName(QStringLiteral("accentButton"));
     m_btnTopVideoToAudio->setIconSize(QSize(14, 14));
-    auto* btnSubtitle = new QPushButton(mm::icons::aiSparkle(), QStringLiteral("AI 转字幕"), this);
-    btnSubtitle->setIconSize(QSize(14, 14));
-    auto* btnSettings = new QPushButton(mm::icons::settings(), QStringLiteral("设置"), this);
-    btnSettings->setIconSize(QSize(14, 14));
+    m_btnSubtitle = new QPushButton(mm::icons::aiSparkle(), QStringLiteral("AI 转字幕"), this);
+    m_btnSubtitle->setIconSize(QSize(14, 14));
+    m_btnThemeToggle = new QPushButton(mm::icons::themeToggle(), QStringLiteral("浅色"), this);
+    m_btnThemeToggle->setIconSize(QSize(14, 14));
+    m_btnSettings = new QPushButton(mm::icons::settings(), QStringLiteral("设置"), this);
+    m_btnSettings->setIconSize(QSize(14, 14));
 
-    toolbar->addWidget(m_btnTopPlay);
-    toolbar->addWidget(m_btnTopPause);
-    toolbar->addWidget(m_btnTopStop);
-    toolbar->addSeparator();
     toolbar->addWidget(m_btnTopVideoToAudio);
-    toolbar->addWidget(btnSubtitle);
-    toolbar->addWidget(btnSettings);
+    toolbar->addWidget(m_btnSubtitle);
+    toolbar->addSeparator();
+    toolbar->addWidget(m_btnThemeToggle);
+    toolbar->addWidget(m_btnSettings);
     toolbar->addSeparator();
 
     auto* spacer = new QWidget(this);
@@ -349,15 +627,16 @@ void MainWindow::setupUi() {
     toolbar->addWidget(spacer);
 
     m_lblHeaderInfo = new QLabel(QStringLiteral("未加载媒体文件"), this);
-    m_lblHeaderInfo->setStyleSheet(QStringLiteral(
-        "background-color: #0b0e14; border: 1px solid #242d3d; border-radius: 12px; "
-        "color: #cbd5e1; font-weight: 600; font-size: 12px; padding: 4px 14px;"));
+    m_lblHeaderInfo->setObjectName(QStringLiteral("headerMediaPill"));
     toolbar->addWidget(m_lblHeaderInfo);
 
-    connect(btnImportFiles, &QPushButton::clicked, this, &MainWindow::onImportFiles);
-    connect(btnImportDir, &QPushButton::clicked, this, &MainWindow::onImportFolder);
-    connect(btnSubtitle, &QPushButton::clicked, this, &MainWindow::onOpenSubtitleDialog);
-    connect(btnSettings, &QPushButton::clicked, this, &MainWindow::onOpenSettingsDialog);
+    connect(m_btnImportFiles, &QPushButton::clicked, this, &MainWindow::onImportFiles);
+    connect(m_btnImportDir, &QPushButton::clicked, this, &MainWindow::onImportFolder);
+    connect(m_btnOpenProj, &QPushButton::clicked, this, &MainWindow::onOpenProject);
+    connect(m_btnSaveProj, &QPushButton::clicked, this, &MainWindow::onSaveProject);
+    connect(m_btnSubtitle, &QPushButton::clicked, this, &MainWindow::onOpenSubtitleDialog);
+    connect(m_btnThemeToggle, &QPushButton::clicked, this, &MainWindow::onToggleTheme);
+    connect(m_btnSettings, &QPushButton::clicked, this, &MainWindow::onOpenSettingsDialog);
 
     // 2. Main Central Workspace
     auto* central = new QWidget(this);
@@ -379,37 +658,114 @@ void MainWindow::setupUi() {
 
     m_centerSplit = new StudioSplitter(Qt::Vertical, centerContainer);
 
-    m_stageStack = new QStackedWidget(m_centerSplit);
+    // Video / Audio Stage Container with Maximize / Minimize / Fullscreen / Rotate / Aspect / Pin Bar
+    m_videoStageContainer = new QWidget(m_centerSplit);
+    m_videoStageContainer->setObjectName(QStringLiteral("videoStageContainer"));
+    m_videoStageContainer->setAttribute(Qt::WA_StyledBackground, true);
+    m_videoStageContainer->setMinimumHeight(110);
+    auto* stageContainerLayout = new QVBoxLayout(m_videoStageContainer);
+    stageContainerLayout->setContentsMargins(1, 1, 1, 1);
+    stageContainerLayout->setSpacing(0);
+
+    auto* stageHeader = new QWidget(m_videoStageContainer);
+    stageHeader->setObjectName(QStringLiteral("stageHeader"));
+    stageHeader->setAttribute(Qt::WA_StyledBackground, true);
+    stageHeader->setFixedHeight(32);
+    auto* stageBar = new QHBoxLayout(stageHeader);
+    stageBar->setContentsMargins(10, 3, 8, 3);
+    stageBar->setSpacing(5);
+
+    auto* lblStageTitle = new QLabel(QStringLiteral("视频监视视口"), stageHeader);
+    lblStageTitle->setObjectName(QStringLiteral("panelSectionTitle"));
+
+    auto makeStageBtn = [stageHeader](const QString& text, const QString& tip, bool checkable = false) {
+        auto* btn = new QPushButton(text, stageHeader);
+        btn->setObjectName(QStringLiteral("stageToolBtn"));
+        btn->setFixedHeight(22);
+        btn->setCheckable(checkable);
+        btn->setToolTip(tip);
+        return btn;
+    };
+
+    m_comboVideoAspect = new QComboBox(stageHeader);
+    m_comboVideoAspect->setObjectName(QStringLiteral("stageCombo"));
+    m_comboVideoAspect->setFixedHeight(22);
+    m_comboVideoAspect->setMinimumWidth(78);
+    m_comboVideoAspect->addItem(QStringLiteral("自适应"), QStringLiteral("auto"));
+    m_comboVideoAspect->addItem(QStringLiteral("16:9"), QStringLiteral("16:9"));
+    m_comboVideoAspect->addItem(QStringLiteral("4:3"), QStringLiteral("4:3"));
+    m_comboVideoAspect->addItem(QStringLiteral("9:16 竖屏"), QStringLiteral("9:16"));
+    m_comboVideoAspect->addItem(QStringLiteral("铺满裁切"), QStringLiteral("fill"));
+    m_comboVideoAspect->setToolTip(QStringLiteral("切换视频画面显示比例或铺满模式"));
+
+    m_btnVideoRotate = makeStageBtn(QStringLiteral("旋转"), QStringLiteral("顺时针旋转视频画面 90°（适合校正竖屏/倒置素材）"));
+    m_btnVideoRotate->setIcon(mm::icons::rotateCw());
+    m_btnVideoRotate->setIconSize(QSize(12, 12));
+    m_btnVideoSnapshot = makeStageBtn(QStringLiteral("截图"), QStringLiteral("截取当前原生分辨率无字幕视频帧保存为 PNG/JPG"));
+    m_btnVideoSnapshot->setIcon(mm::icons::camera());
+    m_btnVideoSnapshot->setIconSize(QSize(12, 12));
+    m_btnVideoPin = makeStageBtn(QStringLiteral("置顶"), QStringLiteral("将工作台窗口保持在其他窗口最上方"), true);
+    m_btnVideoPin->setIcon(mm::icons::pinWindow());
+    m_btnVideoPin->setIconSize(QSize(12, 12));
+    m_btnVideoMinimize = makeStageBtn(QStringLiteral("迷你"), QStringLiteral("切换为迷你小窗播放（保留小画面实时预览，腾出空间给声波与时间轴）"), true);
+    m_btnVideoMinimize->setIcon(mm::icons::minimizeWin());
+    m_btnVideoMinimize->setIconSize(QSize(12, 12));
+    m_btnVideoMaximize = makeStageBtn(QStringLiteral("最大化"), QStringLiteral("在工作区内最大化视频播放视口（自动隐藏四周面板，按 Esc 还原）"), true);
+    m_btnVideoMaximize->setIcon(mm::icons::maximizeWin());
+    m_btnVideoMaximize->setIconSize(QSize(12, 12));
+    m_btnVideoFullscreen = makeStageBtn(QStringLiteral("全屏"), QStringLiteral("切换全屏视频播放模式（F11 / 双击画面 / Esc 退出）"), true);
+    m_btnVideoFullscreen->setIcon(mm::icons::fullscreenWin());
+    m_btnVideoFullscreen->setIconSize(QSize(12, 12));
+
+    stageBar->addWidget(lblStageTitle);
+    stageBar->addStretch(1);
+    stageBar->addWidget(m_comboVideoAspect);
+    stageBar->addWidget(m_btnVideoRotate);
+    stageBar->addWidget(m_btnVideoSnapshot);
+    stageBar->addWidget(m_btnVideoPin);
+    stageBar->addSpacing(4);
+    stageBar->addWidget(m_btnVideoMinimize);
+    stageBar->addWidget(m_btnVideoMaximize);
+    stageBar->addWidget(m_btnVideoFullscreen);
+    stageContainerLayout->addWidget(stageHeader);
+
+    m_stageStack = new QStackedWidget(m_videoStageContainer);
     m_mpvWidget = new MpvVideoWidget(m_stageStack);
     m_audioStage = new AudioStageWidget(m_stageStack);
     m_stageStack->addWidget(m_mpvWidget);
     m_stageStack->addWidget(m_audioStage);
-    m_centerSplit->addWidget(m_stageStack);
+    stageContainerLayout->addWidget(m_stageStack, 1);
+    m_centerSplit->addWidget(m_videoStageContainer);
 
     // Spectrum container with 4 visualization modes
-    auto* specContainer = new QWidget(m_centerSplit);
+    m_specContainer = new QWidget(m_centerSplit);
+    auto* specContainer = m_specContainer;
     specContainer->setObjectName(QStringLiteral("specContainer"));
-    specContainer->setStyleSheet(QStringLiteral(
-        "#specContainer { background-color: #121620; border: 1px solid #202838; border-radius: 6px; }"));
+    specContainer->setAttribute(Qt::WA_StyledBackground, true);
     auto* specLayout = new QVBoxLayout(specContainer);
-    specLayout->setContentsMargins(0, 0, 0, 0);
+    specLayout->setContentsMargins(1, 1, 1, 1);
     specLayout->setSpacing(0);
 
-    auto* specBar = new QHBoxLayout();
-    specBar->setContentsMargins(10, 4, 8, 4);
-    auto* lblSpec = new QLabel(QStringLiteral("实时声波分析"), specContainer);
-    lblSpec->setStyleSheet(QStringLiteral("color: #7dd3fc; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;"));
+    auto* specHeader = new QWidget(specContainer);
+    specHeader->setObjectName(QStringLiteral("specHeader"));
+    specHeader->setAttribute(Qt::WA_StyledBackground, true);
+    specHeader->setFixedHeight(32);
+    auto* specBar = new QHBoxLayout(specHeader);
+    specBar->setContentsMargins(10, 3, 8, 3);
+    specBar->setSpacing(6);
+    m_lblSpecTitle = new QLabel(QStringLiteral("实时声波分析"), specHeader);
+    m_lblSpecTitle->setObjectName(QStringLiteral("panelSectionTitle"));
 
-    auto* segFrame = new QFrame(specContainer);
-    segFrame->setObjectName(QStringLiteral("segFrame"));
-    auto* segLayout = new QHBoxLayout(segFrame);
+    m_specModeFrame = new QFrame(specHeader);
+    m_specModeFrame->setObjectName(QStringLiteral("segFrame"));
+    auto* segLayout = new QHBoxLayout(m_specModeFrame);
     segLayout->setContentsMargins(3, 2, 3, 2);
     segLayout->setSpacing(2);
 
-    m_btnModeBars = new QPushButton(QStringLiteral("频谱图"), segFrame);
-    m_btnModeOsc = new QPushButton(QStringLiteral("示波器"), segFrame);
-    m_btnModeSpec = new QPushButton(QStringLiteral("语谱瀑布"), segFrame);
-    m_btnModeMeter = new QPushButton(QStringLiteral("L/R电平表"), segFrame);
+    m_btnModeBars = new QPushButton(QStringLiteral("频谱图"), m_specModeFrame);
+    m_btnModeOsc = new QPushButton(QStringLiteral("示波器"), m_specModeFrame);
+    m_btnModeSpec = new QPushButton(QStringLiteral("语谱瀑布"), m_specModeFrame);
+    m_btnModeMeter = new QPushButton(QStringLiteral("L/R电平表"), m_specModeFrame);
 
     auto* modeGroup = new QButtonGroup(this);
     for (auto* b : {m_btnModeBars, m_btnModeOsc, m_btnModeSpec, m_btnModeMeter}) {
@@ -420,10 +776,21 @@ void MainWindow::setupUi() {
     }
     m_btnModeBars->setChecked(true);
 
-    specBar->addWidget(lblSpec);
+    m_btnToggleSpectrum = new QPushButton(QStringLiteral("▾ 关闭分析"), specHeader);
+    m_btnToggleSpectrum->setObjectName(QStringLiteral("stageToolBtn"));
+    m_btnToggleSpectrum->setFixedHeight(22);
+    m_btnToggleSpectrum->setCheckable(true);
+    m_btnToggleSpectrum->setChecked(true);
+    m_btnToggleSpectrum->setToolTip(QStringLiteral("开启或关闭实时声波分析（关闭后将停止 FFT 计算并收起分析区以释放画面空间，Ctrl+Shift+A）"));
+    connect(m_btnToggleSpectrum, &QPushButton::toggled, this, [this](bool enabled) {
+        setRealtimeSpectrumEnabled(enabled, true);
+    });
+
+    specBar->addWidget(m_lblSpecTitle);
     specBar->addStretch(1);
-    specBar->addWidget(segFrame);
-    specLayout->addLayout(specBar);
+    specBar->addWidget(m_specModeFrame);
+    specBar->addWidget(m_btnToggleSpectrum);
+    specLayout->addWidget(specHeader);
 
     m_spectrumWidget = new SpectrumWidget(&m_pcmProvider, specContainer);
     m_spectrumWidget->setTimeProvider([this]() {
@@ -439,8 +806,7 @@ void MainWindow::setupUi() {
     // Transport Controls Bar
     auto* transportWidget = new QWidget(centerContainer);
     transportWidget->setObjectName(QStringLiteral("transportBar"));
-    transportWidget->setStyleSheet(
-        QStringLiteral("#transportBar { background-color: #141923; border: 1px solid #222b3b; border-radius: 8px; }"));
+    transportWidget->setAttribute(Qt::WA_StyledBackground, true);
     auto* transportOuter = new QVBoxLayout(transportWidget);
     transportOuter->setContentsMargins(10, 7, 10, 8);
     transportOuter->setSpacing(6);
@@ -449,7 +815,7 @@ void MainWindow::setupUi() {
     rowSeek->setSpacing(10);
 
     m_lblSeekCur = new QLabel(QStringLiteral("00:00"), transportWidget);
-    m_lblSeekCur->setStyleSheet(QStringLiteral("font-family: Consolas, monospace; color: #cbd5e1; font-size: 12px;"));
+    m_lblSeekCur->setObjectName(QStringLiteral("seekCurLabel"));
     m_lblSeekCur->setMinimumWidth(48);
 
     m_sliderSeek = new SeekSlider(transportWidget);
@@ -459,7 +825,7 @@ void MainWindow::setupUi() {
     m_sliderSeek->setToolTip(QStringLiteral("拖动或点击播放轴跳转到任意位置"));
 
     m_lblSeekTotal = new QLabel(QStringLiteral("00:00"), transportWidget);
-    m_lblSeekTotal->setStyleSheet(QStringLiteral("font-family: Consolas, monospace; color: #64748b; font-size: 12px;"));
+    m_lblSeekTotal->setObjectName(QStringLiteral("seekTotalLabel"));
     m_lblSeekTotal->setMinimumWidth(48);
     m_lblSeekTotal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
@@ -490,9 +856,7 @@ void MainWindow::setupUi() {
     m_btnFwd5->setIconSize(QSize(13, 13));
 
     m_lblTimeCode = new QLabel(QStringLiteral("00:00:00.000 / 00:00:00.000"), transportWidget);
-    m_lblTimeCode->setStyleSheet(QStringLiteral(
-        "background-color: #090c11; border: 1px solid #1e2738; border-radius: 5px; "
-        "font-family: Consolas, monospace; color: #38bdf8; font-weight: 700; font-size: 12px; padding: 4px 10px;"));
+    m_lblTimeCode->setObjectName(QStringLiteral("timecodeBadge"));
 
     rowPrimary->addWidget(m_btnBack5);
     rowPrimary->addWidget(m_btnPlay);
@@ -511,8 +875,14 @@ void MainWindow::setupUi() {
     m_comboSpeed->addItem(QStringLiteral("1.0x"), 1.0);
     m_comboSpeed->addItem(QStringLiteral("1.25x"), 1.25);
     m_comboSpeed->addItem(QStringLiteral("1.5x"), 1.5);
+    m_comboSpeed->addItem(QStringLiteral("1.75x"), 1.75);
     m_comboSpeed->addItem(QStringLiteral("2.0x"), 2.0);
+    m_comboSpeed->addItem(QStringLiteral("2.25x"), 2.25);
+    m_comboSpeed->addItem(QStringLiteral("2.5x"), 2.5);
+    m_comboSpeed->addItem(QStringLiteral("2.75x"), 2.75);
+    m_comboSpeed->addItem(QStringLiteral("3.0x"), 3.0);
     m_comboSpeed->setCurrentIndex(2);
+    m_comboSpeed->setToolTip(QStringLiteral("调整音视频播放速率（支持 0.5x ~ 3.0x，含 1x - 3x 多档变速且保持原调）"));
 
     m_btnLoopRegion = new QPushButton(mm::icons::loopRegion(), QStringLiteral("选区循环 (L)"), transportWidget);
     m_btnLoopRegion->setObjectName(QStringLiteral("loopButton"));
@@ -551,117 +921,140 @@ void MainWindow::setupUi() {
 
     m_mainVerticalSplit->addWidget(m_upperSplit);
 
-    // Bottom Full-Width Waveform Timeline Section
-    auto* waveContainer = new QWidget(m_mainVerticalSplit);
+    // Bottom Full-Width Waveform Timeline Section (collapsible)
+    m_waveContainer = new QWidget(m_mainVerticalSplit);
+    auto* waveContainer = m_waveContainer;
     waveContainer->setObjectName(QStringLiteral("waveContainer"));
-    waveContainer->setStyleSheet(QStringLiteral(
-        "#waveContainer { background-color: #121620; border: 1px solid #202838; border-radius: 6px; }"));
+    waveContainer->setAttribute(Qt::WA_StyledBackground, true);
+    waveContainer->setMinimumHeight(140);
     auto* waveLayout = new QVBoxLayout(waveContainer);
-    waveLayout->setContentsMargins(0, 0, 0, 0);
+    waveLayout->setContentsMargins(1, 1, 1, 1);
     waveLayout->setSpacing(0);
 
-    auto makeTimelineDivider = [waveContainer]() {
-        auto* sep = new QFrame(waveContainer);
+    auto makeTimelineDivider = [](QWidget* parent) {
+        auto* sep = new QFrame(parent);
+        sep->setObjectName(QStringLiteral("timelineDivider"));
         sep->setFrameShape(QFrame::VLine);
         sep->setFixedHeight(18);
-        sep->setStyleSheet(QStringLiteral("color: #283244;"));
         return sep;
     };
 
-    // Status + Global History + Preview + Zoom Header Strip
-    auto* waveToolbarTop = new QHBoxLayout();
-    waveToolbarTop->setContentsMargins(10, 5, 8, 2);
-    waveToolbarTop->setSpacing(4);
+    // Status + Collapse Toggle + Global History + Preview + Zoom Header Strip
+    auto* waveHeader = new QWidget(waveContainer);
+    waveHeader->setObjectName(QStringLiteral("waveHeader"));
+    waveHeader->setAttribute(Qt::WA_StyledBackground, true);
+    auto* waveToolbarTop = new QHBoxLayout(waveHeader);
+    waveToolbarTop->setContentsMargins(8, 4, 8, 4);
+    waveToolbarTop->setSpacing(6);
+
+    m_btnToggleTimeline = new QPushButton(QStringLiteral("▾ 收起时间轴"), waveHeader);
+    m_btnToggleTimeline->setObjectName(QStringLiteral("timelineCollapseBtn"));
+    m_btnToggleTimeline->setFixedHeight(24);
+    m_btnToggleTimeline->setToolTip(QStringLiteral("展开或收起下方音频时间轴 (Ctrl+T)"));
+
     m_lblTimelineSelection = new QLabel(
         QStringLiteral("多轨时间轴：框选后「切分选区(X)」或红线处「分割(S)」拆段，再合并、裁剪或删段"),
-        waveContainer);
-    m_lblTimelineSelection->setMinimumWidth(160);
-    m_lblTimelineSelection->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px; font-weight: 500;"));
+        waveHeader);
+    m_lblTimelineSelection->setMinimumWidth(120);
 
-    m_btnTimelineUndo = new QPushButton(QStringLiteral("撤销"), waveContainer);
+    m_waveTopControls = new QWidget(waveHeader);
+    auto* topCtrlLayout = new QHBoxLayout(m_waveTopControls);
+    topCtrlLayout->setContentsMargins(0, 0, 0, 0);
+    topCtrlLayout->setSpacing(4);
+
+    m_btnTimelineUndo = new QPushButton(QStringLiteral("撤销"), m_waveTopControls);
     m_btnTimelineUndo->setEnabled(false);
     m_btnTimelineUndo->setToolTip(QStringLiteral("撤销时间轴剪辑 (Ctrl+Z)"));
-    m_btnTimelineRedo = new QPushButton(QStringLiteral("重做"), waveContainer);
+    m_btnTimelineRedo = new QPushButton(QStringLiteral("重做"), m_waveTopControls);
     m_btnTimelineRedo->setEnabled(false);
     m_btnTimelineRedo->setToolTip(QStringLiteral("重做时间轴剪辑 (Ctrl+Y)"));
-    m_btnTimelinePreview = new QPushButton(QStringLiteral("跳删试听"), waveContainer);
+    m_btnTimelinePreview = new QPushButton(QStringLiteral("跳删试听"), m_waveTopControls);
     m_btnTimelinePreview->setCheckable(true);
     m_btnTimelinePreview->setToolTip(QStringLiteral("开启后按时间轴保留片段顺序自动跳过已删区间及静音片段连续试听"));
-    m_btnTimelineSyncSub = new QPushButton(QStringLiteral("字幕联动"), waveContainer);
+    m_btnTimelineSyncSub = new QPushButton(QStringLiteral("字幕联动"), m_waveTopControls);
     m_btnTimelineSyncSub->setCheckable(true);
     m_btnTimelineSyncSub->setChecked(true);
     m_btnTimelineSyncSub->setToolTip(QStringLiteral("合并或导出剪辑片段时自动同步重算并生成对应 .srt 字幕"));
 
-    auto* btnZoomOut = new QPushButton(QStringLiteral("-"), waveContainer);
+    auto* btnZoomOut = new QPushButton(QStringLiteral("-"), m_waveTopControls);
     btnZoomOut->setFixedWidth(26);
     btnZoomOut->setStyleSheet(QStringLiteral("padding: 3px 4px;"));
     btnZoomOut->setToolTip(QStringLiteral("缩小时间轴（显示更长时间范围）"));
 
-    m_sliderZoom = new QSlider(Qt::Horizontal, waveContainer);
+    m_sliderZoom = new QSlider(Qt::Horizontal, m_waveTopControls);
     m_sliderZoom->setRange(0, 1000);
     m_sliderZoom->setValue(0);
     m_sliderZoom->setFixedWidth(84);
     m_sliderZoom->setToolTip(QStringLiteral("拖动连续缩放时间轴（对数刻度：自适应几秒微调到数小时超长文件）"));
 
-    auto* btnZoomIn = new QPushButton(QStringLiteral("+"), waveContainer);
+    auto* btnZoomIn = new QPushButton(QStringLiteral("+"), m_waveTopControls);
     btnZoomIn->setFixedWidth(26);
     btnZoomIn->setStyleSheet(QStringLiteral("padding: 3px 4px;"));
     btnZoomIn->setToolTip(QStringLiteral("放大时间轴（最低可精确到 0.25 秒视窗）"));
 
-    m_lblZoom = new QLabel(QStringLiteral("1.0x · 全片"), waveContainer);
+    m_lblZoom = new QLabel(QStringLiteral("1.0x · 全片"), m_waveTopControls);
+    m_lblZoom->setObjectName(QStringLiteral("zoomHudLabel"));
     m_lblZoom->setMinimumWidth(86);
     m_lblZoom->setAlignment(Qt::AlignCenter);
-    m_lblZoom->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px; font-family: Consolas, monospace;"));
 
-    auto* btnZoomFitSel = new QPushButton(QStringLiteral("聚焦"), waveContainer);
+    auto* btnZoomFitSel = new QPushButton(QStringLiteral("聚焦"), m_waveTopControls);
     btnZoomFitSel->setFixedWidth(40);
     btnZoomFitSel->setStyleSheet(QStringLiteral("padding: 3px 5px;"));
     btnZoomFitSel->setToolTip(QStringLiteral("放大到当前选区或选中分段范围 (F)"));
 
-    auto* btnZoomReset = new QPushButton(QStringLiteral("全览"), waveContainer);
+    auto* btnZoomReset = new QPushButton(QStringLiteral("全览"), m_waveTopControls);
     btnZoomReset->setFixedWidth(40);
     btnZoomReset->setStyleSheet(QStringLiteral("padding: 3px 5px;"));
     btnZoomReset->setToolTip(QStringLiteral("恢复显示整段音频/视频时间轴 (1x)"));
 
+    topCtrlLayout->addWidget(m_btnTimelineUndo);
+    topCtrlLayout->addWidget(m_btnTimelineRedo);
+    topCtrlLayout->addWidget(makeTimelineDivider(m_waveTopControls));
+    topCtrlLayout->addWidget(m_btnTimelinePreview);
+    topCtrlLayout->addWidget(m_btnTimelineSyncSub);
+    topCtrlLayout->addWidget(makeTimelineDivider(m_waveTopControls));
+    topCtrlLayout->addWidget(btnZoomOut);
+    topCtrlLayout->addWidget(m_sliderZoom);
+    topCtrlLayout->addWidget(btnZoomIn);
+    topCtrlLayout->addWidget(m_lblZoom);
+    topCtrlLayout->addWidget(btnZoomFitSel);
+    topCtrlLayout->addWidget(btnZoomReset);
+
+    waveToolbarTop->addWidget(m_btnToggleTimeline);
     waveToolbarTop->addWidget(m_lblTimelineSelection, 1);
-    waveToolbarTop->addWidget(m_btnTimelineUndo);
-    waveToolbarTop->addWidget(m_btnTimelineRedo);
-    waveToolbarTop->addWidget(makeTimelineDivider());
-    waveToolbarTop->addWidget(m_btnTimelinePreview);
-    waveToolbarTop->addWidget(m_btnTimelineSyncSub);
-    waveToolbarTop->addWidget(makeTimelineDivider());
-    waveToolbarTop->addWidget(btnZoomOut);
-    waveToolbarTop->addWidget(m_sliderZoom);
-    waveToolbarTop->addWidget(btnZoomIn);
-    waveToolbarTop->addWidget(m_lblZoom);
-    waveToolbarTop->addWidget(btnZoomFitSel);
-    waveToolbarTop->addWidget(btnZoomReset);
-    waveLayout->addLayout(waveToolbarTop);
+    waveToolbarTop->addWidget(m_waveTopControls);
+    waveLayout->addWidget(waveHeader);
+
+    // Collapsible body holding NLE action bar + waveform canvas
+    m_waveBodyWidget = new QWidget(waveContainer);
+    auto* waveBodyLayout = new QVBoxLayout(m_waveBodyWidget);
+    waveBodyLayout->setContentsMargins(0, 0, 0, 0);
+    waveBodyLayout->setSpacing(0);
 
     // Grouped NLE Action Bar: Selection & Split | Trim & Delete | Merge | Part Tools | Export
     auto* waveToolbarSub = new QHBoxLayout();
     waveToolbarSub->setContentsMargins(10, 1, 8, 5);
     waveToolbarSub->setSpacing(4);
 
-    auto* btnSetIn = new QPushButton(QStringLiteral("起点(I)"), waveContainer);
-    auto* btnSetOut = new QPushButton(QStringLiteral("终点(O)"), waveContainer);
-    m_btnTimelineSplit = new QPushButton(QStringLiteral("分割(S)"), waveContainer);
+    auto* btnSetIn = new QPushButton(QStringLiteral("起点(I)"), m_waveBodyWidget);
+    auto* btnSetOut = new QPushButton(QStringLiteral("终点(O)"), m_waveBodyWidget);
+    m_btnTimelineSplit = new QPushButton(QStringLiteral("分割(S)"), m_waveBodyWidget);
     m_btnTimelineSplit->setToolTip(QStringLiteral("在当前播放红线处一分为二 (快捷键 S)；两次分割再删中间即可切出前后两段"));
-    m_btnTimelineSliceSel = new QPushButton(QStringLiteral("切分选区(X)"), waveContainer);
+    m_btnTimelineSliceSel = new QPushButton(QStringLiteral("切分选区(X)"), m_waveBodyWidget);
     m_btnTimelineSliceSel->setToolTip(QStringLiteral("按橙色选区起止点一次性切开为多段（不删除内容，快捷键 X）"));
 
-    m_btnTimelineCrop = new QPushButton(QStringLiteral("裁剪保留(C)"), waveContainer);
+    m_btnTimelineCrop = new QPushButton(QStringLiteral("裁剪保留(C)"), m_waveBodyWidget);
     m_btnTimelineCrop->setToolTip(QStringLiteral("保留当前选区（多段模式下仅裁剪选区所在片段，其余片段保持不变；快捷键 C）"));
-    m_btnTimelineTrimLeft = new QPushButton(QStringLiteral("裁头["), waveContainer);
+    m_btnTimelineTrimLeft = new QPushButton(QStringLiteral("裁头["), m_waveBodyWidget);
     m_btnTimelineTrimLeft->setEnabled(false);
     m_btnTimelineTrimLeft->setToolTip(QStringLiteral("将当前选中片段的起点裁剪缩进到播放红线处 (快捷键 [)"));
-    m_btnTimelineTrimRight = new QPushButton(QStringLiteral("裁尾]"), waveContainer);
+    m_btnTimelineTrimRight = new QPushButton(QStringLiteral("裁尾]"), m_waveBodyWidget);
     m_btnTimelineTrimRight->setEnabled(false);
     m_btnTimelineTrimRight->setToolTip(QStringLiteral("将当前选中片段的终点裁剪缩进到播放红线处 (快捷键 ])"));
-    m_btnTimelineDelete = new QPushButton(QStringLiteral("删除(Del)"), waveContainer);
+    m_btnTimelineDelete = new QPushButton(QStringLiteral("删除(Del)"), m_waveBodyWidget);
     m_btnTimelineDelete->setToolTip(QStringLiteral("删除橙色选区或当前选中的分段（如删除两次分割之间的中间段，快捷键 Del）"));
 
-    m_btnTimelineMerge = new QToolButton(waveContainer);
+    m_btnTimelineMerge = new QToolButton(m_waveBodyWidget);
     m_btnTimelineMerge->setText(QStringLiteral("合并分段"));
     m_btnTimelineMerge->setPopupMode(QToolButton::MenuButtonPopup);
     m_btnTimelineMerge->setToolTip(QStringLiteral("智能合并：紧邻分段直接消缝合二为一；有删除间隔时合并成整段并重载继续编辑 (Ctrl+M)"));
@@ -673,7 +1066,7 @@ void MainWindow::setupUi() {
     m_actMergeExport = mergeMenu->addAction(QStringLiteral("合并保留片段并直接导出成品..."));
     m_btnTimelineMerge->setMenu(mergeMenu);
 
-    m_btnTimelineClipOps = new QToolButton(waveContainer);
+    m_btnTimelineClipOps = new QToolButton(m_waveBodyWidget);
     m_btnTimelineClipOps->setText(QStringLiteral("片段操作"));
     m_btnTimelineClipOps->setPopupMode(QToolButton::InstantPopup);
     m_btnTimelineClipOps->setToolTip(QStringLiteral("对当前选中片段执行复制、段静音、排序调整与单独导出"));
@@ -687,7 +1080,7 @@ void MainWindow::setupUi() {
     m_actSegExportOne = clipOpsMenu->addAction(QStringLiteral("单独导出当前选中片段..."));
     m_btnTimelineClipOps->setMenu(clipOpsMenu);
 
-    m_btnTimelineTools = new QToolButton(waveContainer);
+    m_btnTimelineTools = new QToolButton(m_waveBodyWidget);
     m_btnTimelineTools->setText(QStringLiteral("时间轴工具"));
     m_btnTimelineTools->setPopupMode(QToolButton::InstantPopup);
     m_btnTimelineTools->setToolTip(QStringLiteral("静音自动分段、初始化整轨、全局裁剪与过零点吸附设置"));
@@ -701,7 +1094,7 @@ void MainWindow::setupUi() {
     m_actZeroSnapToggle->setCheckable(true);
     m_btnTimelineTools->setMenu(toolsMenu);
 
-    m_btnTimelineQuickConcat = new QPushButton(QStringLiteral("拼合导出"), waveContainer);
+    m_btnTimelineQuickConcat = new QPushButton(QStringLiteral("拼合导出"), m_waveBodyWidget);
     m_btnTimelineQuickConcat->setObjectName(QStringLiteral("accentButton"));
     m_btnTimelineQuickConcat->setToolTip(QStringLiteral("将当前时间轴保留分段按顺序无缝拼合并加入导出队列"));
 
@@ -709,26 +1102,74 @@ void MainWindow::setupUi() {
     waveToolbarSub->addWidget(btnSetOut);
     waveToolbarSub->addWidget(m_btnTimelineSplit);
     waveToolbarSub->addWidget(m_btnTimelineSliceSel);
-    waveToolbarSub->addWidget(makeTimelineDivider());
+    waveToolbarSub->addWidget(makeTimelineDivider(m_waveBodyWidget));
     waveToolbarSub->addWidget(m_btnTimelineCrop);
     waveToolbarSub->addWidget(m_btnTimelineTrimLeft);
     waveToolbarSub->addWidget(m_btnTimelineTrimRight);
     waveToolbarSub->addWidget(m_btnTimelineDelete);
-    waveToolbarSub->addWidget(makeTimelineDivider());
+    waveToolbarSub->addWidget(makeTimelineDivider(m_waveBodyWidget));
     waveToolbarSub->addWidget(m_btnTimelineMerge);
     waveToolbarSub->addWidget(m_btnTimelineClipOps);
     waveToolbarSub->addWidget(m_btnTimelineTools);
     waveToolbarSub->addStretch(1);
     waveToolbarSub->addWidget(m_btnTimelineQuickConcat);
-    waveLayout->addLayout(waveToolbarSub);
+    waveBodyLayout->addLayout(waveToolbarSub);
 
-    m_waveformWidget = new WaveformWidget(waveContainer);
-    waveLayout->addWidget(m_waveformWidget, 1);
+    m_waveformWidget = new WaveformWidget(m_waveBodyWidget);
+    waveBodyLayout->addWidget(m_waveformWidget, 1);
+
+    waveLayout->addWidget(m_waveBodyWidget, 1);
 
     m_mainVerticalSplit->addWidget(waveContainer);
     m_mainVerticalSplit->setStretchFactor(0, 3);
     m_mainVerticalSplit->setStretchFactor(1, 1);
     m_mainVerticalSplit->setSizes({500, 215});
+
+    connect(m_btnToggleTimeline, &QPushButton::clicked, this, [this]() {
+        setTimelineCollapsed(!m_timelineCollapsed);
+    });
+    connect(m_comboVideoAspect, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0 && m_mpvWidget) {
+            const QString mode = m_comboVideoAspect->currentData().toString();
+            m_mpvWidget->setAspectMode(mode);
+            statusBar()->showMessage(QStringLiteral("视频画面比例已切换：%1").arg(m_comboVideoAspect->currentText()), 2500);
+        }
+    });
+    connect(m_btnVideoRotate, &QPushButton::clicked, this, [this]() {
+        m_videoRotateDeg = (m_videoRotateDeg + 90) % 360;
+        if (m_mpvWidget) {
+            m_mpvWidget->setVideoRotate(m_videoRotateDeg);
+        }
+        m_btnVideoRotate->setText(m_videoRotateDeg == 0
+                                      ? QStringLiteral("旋转 90°")
+                                      : QStringLiteral("旋转 %1°").arg(m_videoRotateDeg));
+        if (m_exportPanel) {
+            m_exportPanel->setVideoRotateDegrees(m_videoRotateDeg);
+        }
+        statusBar()->showMessage(QStringLiteral("视频画面已旋转至 %1°（已同步右侧导出角度）").arg(m_videoRotateDeg), 2500);
+    });
+    connect(m_btnVideoSnapshot, &QPushButton::clicked, this, &MainWindow::onCaptureFrameSnapshot);
+    connect(m_btnVideoPin, &QPushButton::toggled, this, &MainWindow::setAlwaysOnTop);
+    connect(m_btnVideoMinimize, &QPushButton::clicked, this, [this]() {
+        setVideoViewportMode(m_videoViewportMode == VideoViewportMode::Minimized
+                                 ? VideoViewportMode::Normal
+                                 : VideoViewportMode::Minimized);
+    });
+    connect(m_btnVideoMaximize, &QPushButton::clicked, this, [this]() {
+        setVideoViewportMode(m_videoViewportMode == VideoViewportMode::Maximized
+                                 ? VideoViewportMode::Normal
+                                 : VideoViewportMode::Maximized);
+    });
+    connect(m_btnVideoFullscreen, &QPushButton::clicked, this, [this]() {
+        setVideoViewportMode(m_videoViewportMode == VideoViewportMode::Fullscreen
+                                 ? VideoViewportMode::Normal
+                                 : VideoViewportMode::Fullscreen);
+    });
+    connect(m_mpvWidget, &MpvVideoWidget::doubleClicked, this, [this]() {
+        setVideoViewportMode(m_videoViewportMode == VideoViewportMode::Fullscreen
+                                 ? VideoViewportMode::Normal
+                                 : VideoViewportMode::Fullscreen);
+    });
 
     connect(m_centerSplit, &QSplitter::splitterMoved, this, [this](int, int) {
         m_userAdjustedCenterSplit = true;
@@ -749,6 +1190,10 @@ void MainWindow::setupUi() {
         m_upperSplit->setSizes({leftW, std::max(300, totalW - leftW - rightW), rightW});
     });
     connect(m_mainVerticalSplit, &StudioSplitter::handleDoubleClicked, this, [this]() {
+        if (m_timelineCollapsed) {
+            setTimelineCollapsed(false);
+            return;
+        }
         const int totalH = std::max(400, m_mainVerticalSplit->height());
         m_mainVerticalSplit->setSizes({static_cast<int>(totalH * 0.74), static_cast<int>(totalH * 0.26)});
     });
@@ -783,9 +1228,6 @@ void MainWindow::setupUi() {
     connect(m_btnPlay, &QPushButton::clicked, this, triggerPlay);
     connect(m_btnPause, &QPushButton::clicked, this, triggerPause);
     connect(m_btnStop, &QPushButton::clicked, this, triggerStop);
-    connect(m_btnTopPlay, &QPushButton::clicked, this, triggerPlay);
-    connect(m_btnTopPause, &QPushButton::clicked, this, triggerPause);
-    connect(m_btnTopStop, &QPushButton::clicked, this, triggerStop);
     connect(m_btnTopVideoToAudio, &QPushButton::clicked, this, &MainWindow::onQuickVideoToAudio);
 
     // Seek Slider scrubbing
@@ -822,7 +1264,9 @@ void MainWindow::setupUi() {
 
     connect(m_comboSpeed, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx >= 0) {
-            m_mpvWidget->setPlaybackRate(m_comboSpeed->currentData().toDouble());
+            const double rate = m_comboSpeed->currentData().toDouble();
+            m_mpvWidget->setPlaybackRate(rate);
+            statusBar()->showMessage(QStringLiteral("播放速率已切换为 %1x").arg(rate, 0, 'g', 3), 2500);
         }
     });
     connect(m_btnLoopRegion, &QPushButton::toggled, this, &MainWindow::onToggleLoop);
@@ -985,9 +1429,10 @@ void MainWindow::setupUi() {
 }
 
 void MainWindow::setupShortcuts() {
-    auto addKey = [this](const QKeySequence& seq, auto&& fn) {
+    auto addKey = [this](const QKeySequence& seq, auto&& fn) -> QShortcut* {
         auto* sc = new QShortcut(seq, this);
         connect(sc, &QShortcut::activated, this, std::forward<decltype(fn)>(fn));
+        return sc;
     };
 
     addKey(QKeySequence(Qt::Key_Space), [this]() {
@@ -1035,19 +1480,19 @@ void MainWindow::setupShortcuts() {
         m_waveformWidget->setClipRegion(clip);
         onClipRegionChanged(clip);
     });
-    addKey(QKeySequence(Qt::Key_L), [this]() {
+    m_scLoop = addKey(QKeySequence(Qt::Key_L), [this]() {
         if (qobject_cast<QLineEdit*>(focusWidget())) return;
         m_btnLoopRegion->toggle();
     });
-    addKey(QKeySequence(Qt::Key_S), [this]() {
+    m_scSplit = addKey(QKeySequence(Qt::Key_S), [this]() {
         if (qobject_cast<QLineEdit*>(focusWidget())) return;
         onTimelineSplitAt(m_positionSec);
     });
-    addKey(QKeySequence(Qt::Key_X), [this]() {
+    m_scSliceSel = addKey(QKeySequence(Qt::Key_X), [this]() {
         if (qobject_cast<QLineEdit*>(focusWidget())) return;
         onTimelineSplitSelection();
     });
-    addKey(QKeySequence(Qt::Key_C), [this]() {
+    m_scCrop = addKey(QKeySequence(Qt::Key_C), [this]() {
         if (qobject_cast<QLineEdit*>(focusWidget())) return;
         onTimelineCropSelection();
     });
@@ -1075,7 +1520,7 @@ void MainWindow::setupShortcuts() {
         if (qobject_cast<QLineEdit*>(focusWidget())) return;
         onMergeSegmentWithNext(m_waveformWidget->selectedMarkerId());
     });
-    addKey(QKeySequence(Qt::CTRL | Qt::Key_M), [this]() {
+    m_scMerge = addKey(QKeySequence(Qt::CTRL | Qt::Key_M), [this]() {
         if (qobject_cast<QLineEdit*>(focusWidget())) return;
         onRenderMergeAndReload();
     });
@@ -1086,6 +1531,16 @@ void MainWindow::setupShortcuts() {
     addKey(QKeySequence(Qt::CTRL | Qt::Key_Y), [this]() {
         if (qobject_cast<QLineEdit*>(focusWidget())) return;
         onTimelineRedo();
+    });
+    addKey(QKeySequence(Qt::Key_F11), [this]() {
+        setVideoViewportMode(m_videoViewportMode == VideoViewportMode::Fullscreen
+                                 ? VideoViewportMode::Normal
+                                 : VideoViewportMode::Fullscreen);
+    });
+    addKey(QKeySequence(Qt::Key_Escape), [this]() {
+        if (m_videoViewportMode != VideoViewportMode::Normal) {
+            setVideoViewportMode(VideoViewportMode::Normal);
+        }
     });
 }
 
@@ -1179,6 +1634,17 @@ void MainWindow::connectSignals() {
                 updateTimelineSelectionInfo();
                 statusBar()->showMessage(QStringLiteral("已调整时间轴分段边界 (可 Ctrl+Z 撤销)"), 3500);
             });
+    connect(m_waveformWidget, &WaveformWidget::subtitlesEditedFromDrag,
+            this, [this](const std::vector<SubtitleSegment>& before, const std::vector<SubtitleSegment>& after) {
+                m_timelineUndoStack.push_back({m_waveformWidget->segmentMarkers(), before, m_waveformWidget->selectedMarkerId()});
+                if (m_timelineUndoStack.size() > 30) {
+                    m_timelineUndoStack.erase(m_timelineUndoStack.begin());
+                }
+                m_timelineRedoStack.clear();
+                applyWorkbenchSubtitles(after);
+                updateTimelineHistoryButtons();
+                statusBar()->showMessage(QStringLiteral("已拖拽调整字幕时间轴并同步视频预览 (可 Ctrl+Z 撤销)"), 3500);
+            });
     connect(m_waveformWidget, &WaveformWidget::splitRequestedAt,
             this, &MainWindow::onTimelineSplitAt);
     connect(m_waveformWidget, &WaveformWidget::splitSelectionRequested,
@@ -1271,8 +1737,13 @@ void MainWindow::connectSignals() {
             });
 
     // Left panel
+    connect(m_leftPanel, &MediaQueuePanel::importFilesRequested, this, &MainWindow::onImportFiles);
+    connect(m_leftPanel, &MediaQueuePanel::openProjectRequested, this, &MainWindow::onOpenProject);
+    connect(m_leftPanel, &MediaQueuePanel::retryAllFailedRequested,
+            &m_queueMgr, &TranscodeQueueManager::retryAllFailed);
     connect(m_leftPanel, &MediaQueuePanel::assetSelected, this, &MainWindow::onAssetSelected);
     connect(m_leftPanel, &MediaQueuePanel::assetRemoved, this, &MainWindow::onAssetRemoved);
+    connect(m_leftPanel, &MediaQueuePanel::assetsRemoved, this, &MainWindow::onAssetsRemoved);
     connect(m_leftPanel, &MediaQueuePanel::compareAudioRequested,
             this, &MainWindow::onCompareAudioRequested);
     connect(m_leftPanel, &MediaQueuePanel::addAssetToSpliceRequested,
@@ -1433,13 +1904,26 @@ void MainWindow::connectSignals() {
             this, &MainWindow::onExportCurrentRequested);
     connect(m_exportPanel, &ExportPanel::enqueueCurrentRequested,
             this, &MainWindow::onEnqueueCurrentRequested);
+    connect(m_exportPanel, &ExportPanel::extractEmbeddedSubtitleRequested,
+            this, &MainWindow::onExtractEmbeddedSubtitle);
+    connect(m_exportPanel, &ExportPanel::syncPreviewRotateRequested, this, [this]() {
+        if (m_exportPanel) {
+            m_exportPanel->setVideoRotateDegrees(m_videoRotateDeg);
+        }
+        statusBar()->showMessage(
+            QStringLiteral("已同步当前预览旋转角度 (%1°) 到视频导出参数").arg(m_videoRotateDeg), 3500);
+    });
 
-    // Queue manager -> Left panel
+    // Queue manager -> Left panel + Status bar
     connect(&m_queueMgr, &TranscodeQueueManager::queueChanged, this, [this]() {
         m_leftPanel->refreshQueue(m_queueMgr.tasks());
+        updateGlobalQueueStatusBar();
     });
-    connect(&m_queueMgr, &TranscodeQueueManager::taskUpdated,
-            m_leftPanel, &MediaQueuePanel::updateSingleTask);
+    connect(&m_queueMgr, &TranscodeQueueManager::taskUpdated, this,
+            [this](const ConvertTask& task) {
+                m_leftPanel->updateSingleTask(task);
+                updateGlobalQueueStatusBar();
+            });
     connect(&m_queueMgr, &TranscodeQueueManager::taskFinished, this, [this](const ConvertTask& task) {
         if (m_pendingMergeReloads.contains(task.taskId)) {
             const PendingMergeReload info = m_pendingMergeReloads.take(task.taskId);
@@ -1469,11 +1953,12 @@ void MainWindow::connectSignals() {
                             }
                             self->m_pendingInitialSubPath = srtPath;
                         }
-                        self->m_leftPanel->addOrSelectAsset(res.asset);
+                        self->m_leftPanel->addOrSelectAsset(res.asset, true, res.coverArt);
                         self->statusBar()->showMessage(
                             QStringLiteral("已合并并载入全新完整时间轴：%1（可继续分割、裁剪或加字幕）")
                                 .arg(res.asset.fileName),
                             6000);
+                        self->showToast(QStringLiteral("合并完成并已载入新时间轴"), ToastLevel::Success);
                     }, Qt::QueuedConnection);
                 });
                 return;
@@ -1485,7 +1970,9 @@ void MainWindow::connectSignals() {
         }
         if (task.status == TaskStatus::Completed) {
             const AppConfig& cfg = AppSettings::instance().config();
-            if (cfg.autoAddExportedToLibrary && QFileInfo::exists(task.outputPath)) {
+            if (cfg.autoAddExportedToLibrary &&
+                task.preset.exportMode != ExportMode::VideoToGif &&
+                QFileInfo::exists(task.outputPath)) {
                 const bool selectAndLoad = wasSingleImmediate && cfg.autoSelectSingleExportedInLibrary;
                 loadOutputFileIntoLibrary(
                     task.outputPath,
@@ -1495,9 +1982,20 @@ void MainWindow::connectSignals() {
                                   : QStringLiteral("导出完成并已静默加入媒体库"));
             } else {
                 statusBar()->showMessage(QStringLiteral("导出完成：%1").arg(task.outputPath), 6000);
+                showToast(QStringLiteral("导出完成：%1").arg(QFileInfo(task.outputPath).fileName()), ToastLevel::Success);
+            }
+            updateGlobalQueueStatusBar();
+            if (m_queueMgr.activeCount() == 0) {
+                if (cfg.beepOnQueueFinished) {
+                    QApplication::beep();
+                }
+                if (cfg.openFolderOnQueueFinished && QFileInfo::exists(task.outputPath)) {
+                    onShowInFolder(task.outputPath);
+                }
             }
         } else if (task.status == TaskStatus::Failed) {
             statusBar()->showMessage(QStringLiteral("导出失败：%1 (%2)").arg(task.sourceName, task.errorMessage), 8000);
+            showToast(QStringLiteral("导出失败：%1").arg(task.sourceName), ToastLevel::Error, 5000);
         }
     });
 }
@@ -1524,21 +2022,89 @@ void MainWindow::applyAppSettings() {
         m_actZeroSnapToggle->setChecked(cfg.zeroCrossingSnap);
     }
     m_exportPanel->applyDeliveryDefaults(cfg);
+    applyUiTheme(cfg.uiTheme);
+    setRealtimeSpectrumEnabled(cfg.realtimeSpectrumEnabled, false);
+    applyShortcutPreset(cfg.shortcutPreset);
+    if (cfg.autosaveIntervalMin > 0) {
+        m_autosaveTimer.start(cfg.autosaveIntervalMin * 60 * 1000);
+    } else {
+        m_autosaveTimer.stop();
+    }
     if (!m_workbenchSubtitles.empty()) {
         refreshLiveVideoSubtitleOverlay(cfg.defaultBurnStyle);
     }
 }
 
+void MainWindow::applyShortcutPreset(ShortcutPreset preset) {
+    if (preset == ShortcutPreset::CapCutStyle) {
+        if (m_actToggleLeftPanel) m_actToggleLeftPanel->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
+        if (m_scSplit) m_scSplit->setKey(QKeySequence(Qt::CTRL | Qt::Key_B));
+        if (m_scSliceSel) m_scSliceSel->setKey(QKeySequence(Qt::SHIFT | Qt::Key_B));
+        if (m_scCrop) m_scCrop->setKey(QKeySequence(Qt::Key_Q));
+        if (m_scLoop) m_scLoop->setKey(QKeySequence(Qt::Key_L));
+        if (m_scMerge) m_scMerge->setKey(QKeySequence(Qt::CTRL | Qt::Key_G));
+        if (m_btnTimelineSplit) m_btnTimelineSplit->setText(QStringLiteral("分割(Ctrl+B)"));
+        if (m_btnTimelineSliceSel) m_btnTimelineSliceSel->setText(QStringLiteral("切分选区(Shift+B)"));
+        if (m_btnTimelineCrop) m_btnTimelineCrop->setText(QStringLiteral("裁剪保留(Q)"));
+    } else if (preset == ShortcutPreset::PremiereStyle) {
+        if (m_actToggleLeftPanel) m_actToggleLeftPanel->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
+        if (m_scSplit) m_scSplit->setKey(QKeySequence(Qt::CTRL | Qt::Key_K));
+        if (m_scSliceSel) m_scSliceSel->setKey(QKeySequence(Qt::SHIFT | Qt::Key_K));
+        if (m_scCrop) m_scCrop->setKey(QKeySequence(Qt::Key_C));
+        if (m_scLoop) m_scLoop->setKey(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L));
+        if (m_scMerge) m_scMerge->setKey(QKeySequence(Qt::CTRL | Qt::Key_M));
+        if (m_btnTimelineSplit) m_btnTimelineSplit->setText(QStringLiteral("分割(Ctrl+K)"));
+        if (m_btnTimelineSliceSel) m_btnTimelineSliceSel->setText(QStringLiteral("切分选区(Shift+K)"));
+        if (m_btnTimelineCrop) m_btnTimelineCrop->setText(QStringLiteral("裁剪保留(C)"));
+    } else {
+        if (m_actToggleLeftPanel) m_actToggleLeftPanel->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
+        if (m_scSplit) m_scSplit->setKey(QKeySequence(Qt::Key_S));
+        if (m_scSliceSel) m_scSliceSel->setKey(QKeySequence(Qt::Key_X));
+        if (m_scCrop) m_scCrop->setKey(QKeySequence(Qt::Key_C));
+        if (m_scLoop) m_scLoop->setKey(QKeySequence(Qt::Key_L));
+        if (m_scMerge) m_scMerge->setKey(QKeySequence(Qt::CTRL | Qt::Key_M));
+        if (m_btnTimelineSplit) m_btnTimelineSplit->setText(QStringLiteral("分割(S)"));
+        if (m_btnTimelineSliceSel) m_btnTimelineSliceSel->setText(QStringLiteral("切分选区(X)"));
+        if (m_btnTimelineCrop) m_btnTimelineCrop->setText(QStringLiteral("裁剪保留(C)"));
+    }
+}
+
+void MainWindow::saveAutosaveProjectDraft() const {
+    if (!m_activeAsset.has_value()) {
+        return;
+    }
+    ProjectDocument autosave;
+    for (const auto& asset : m_leftPanel->assets()) {
+        autosave.mediaPaths << asset.filePath;
+    }
+    autosave.activeFilePath = m_activeAsset->filePath;
+    autosave.activeAudioIndex = m_activeAudioIndex;
+    autosave.clipRegion = m_waveformWidget->clipRegion();
+    autosave.segments = m_waveformWidget->segmentMarkers();
+    autosave.subtitles = m_workbenchSubtitles;
+    autosave.subtitleStyle = m_exportPanel ? m_exportPanel->activeBurnStyle()
+                                           : AppSettings::instance().config().defaultBurnStyle;
+    autosave.playbackRate = m_comboSpeed ? m_comboSpeed->currentData().toDouble() : 1.0;
+    ProjectFile::save(ProjectFile::defaultAutosavePath(), autosave);
+}
+
 void MainWindow::openInitialPaths(const QStringList& paths) {
     QStringList mediaPaths;
     QStringList subPaths;
+    QString projectPath;
     for (const QString& p : paths) {
         const QString suf = QFileInfo(p).suffix().toLower();
-        if (isSupportedSubtitleExtension(suf)) {
+        if (suf == QStringLiteral("mwb")) {
+            projectPath = p;
+        } else if (isSupportedSubtitleExtension(suf)) {
             subPaths << p;
         } else {
             mediaPaths << p;
         }
+    }
+    if (!projectPath.isEmpty()) {
+        loadProjectFromPath(projectPath);
+        return;
     }
     if (!mediaPaths.isEmpty()) {
         importPaths(mediaPaths);
@@ -1584,9 +2150,11 @@ void MainWindow::dropEvent(QDropEvent* event) {
         }
     }
     if (!paths.isEmpty()) {
+        if (!subPaths.isEmpty()) {
+            m_pendingInitialSubPath = subPaths.front();
+        }
         importPaths(paths);
-    }
-    if (!subPaths.isEmpty()) {
+    } else if (!subPaths.isEmpty()) {
         const auto segs = SpeechTranscriber::parseSubtitleFile(subPaths.front());
         applyWorkbenchSubtitles(segs, subPaths.front());
     }
@@ -1641,7 +2209,7 @@ void MainWindow::importPaths(const QStringList& paths) {
                 }
                 AppSettings::instance().addRecentFile(asset.filePath);
                 self->rebuildRecentMenu();
-                self->m_leftPanel->addOrSelectAsset(asset);
+                self->m_leftPanel->addOrSelectAsset(asset, true, res.coverArt);
                 self->statusBar()->showMessage(QStringLiteral("已导入：%1").arg(asset.fileName), 4000);
             }, Qt::QueuedConnection);
         }
@@ -1673,7 +2241,7 @@ void MainWindow::loadOutputFileIntoLibrary(const QString& filePath,
                 AppSettings::instance().addRecentFile(asset.filePath);
                 self->rebuildRecentMenu();
             }
-            self->m_leftPanel->addOrSelectAsset(asset, selectAndActivate);
+            self->m_leftPanel->addOrSelectAsset(asset, selectAndActivate, res.coverArt);
             if (switchToMediaTab) {
                 self->m_leftPanel->switchToMediaTab();
             }
@@ -1682,6 +2250,7 @@ void MainWindow::loadOutputFileIntoLibrary(const QString& filePath,
             }
             const QString prefix = statusPrefix.isEmpty() ? QStringLiteral("已加入媒体库") : statusPrefix;
             self->statusBar()->showMessage(QStringLiteral("%1：%2").arg(prefix, asset.fileName), 5000);
+            self->showToast(QStringLiteral("%1：%2").arg(prefix, asset.fileName), ToastLevel::Success, 3200);
         }, Qt::QueuedConnection);
     });
 }
@@ -1716,6 +2285,210 @@ void MainWindow::onAssetRemoved(const QString& assetId) {
         updateTransportLabels();
         updatePlaybackButtonsState();
     }
+}
+
+void MainWindow::onAssetsRemoved(const QStringList& assetIds) {
+    bool activeRemoved = false;
+    for (const QString& assetId : assetIds) {
+        m_assetMap.remove(assetId);
+        m_coverMap.remove(assetId);
+        if (m_refAssetId == assetId) {
+            m_refAssetId.clear();
+            m_waveformWidget->clearReferenceWaveform();
+        }
+        if (m_activeAsset && m_activeAsset->id == assetId) {
+            activeRemoved = true;
+        }
+    }
+    if (activeRemoved) {
+        onAssetRemoved(m_activeAsset->id);
+    }
+    statusBar()->showMessage(QStringLiteral("已从媒体库批量移除 %1 个素材").arg(assetIds.size()), 4000);
+}
+
+void MainWindow::updateGlobalQueueStatusBar() {
+    if (!m_globalQueueWidget || !m_btnGlobalQueueStatus || !m_progGlobalQueue) {
+        return;
+    }
+    int activeCount = 0;
+    int totalBatch = 0;
+    const double pct = m_queueMgr.overallProgressPercent(&activeCount, &totalBatch);
+    if (activeCount <= 0 || totalBatch <= 0) {
+        m_globalQueueWidget->setVisible(false);
+        return;
+    }
+    m_globalQueueWidget->setVisible(true);
+    const int ipct = std::clamp(static_cast<int>(pct + 0.5), 0, 100);
+    m_progGlobalQueue->setValue(ipct);
+    m_btnGlobalQueueStatus->setText(
+        QStringLiteral("队列 %1/%2 (%3%)").arg(activeCount).arg(totalBatch).arg(ipct));
+}
+
+void MainWindow::onExtractEmbeddedSubtitle() {
+    if (!m_activeAsset.has_value() || m_activeAsset->kind != MediaKind::Video) {
+        QMessageBox::information(this, QStringLiteral("提取内置字幕"),
+                                 QStringLiteral("请先在工作台载入一个视频文件。"));
+        return;
+    }
+    if (m_activeAsset->subtitleTracks.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("未检测到内置字幕轨"),
+            QStringLiteral("当前视频未包含内置软字幕轨道（如 mov_text / subrip / ass）。\n"
+                           "若画面为内嵌硬字幕或无字幕，请使用顶部「AI 转字幕」自动识别生成。"));
+        return;
+    }
+
+    int subOrderIdx = 0;
+    if (m_activeAsset->subtitleTracks.size() > 1) {
+        QStringList labels;
+        for (int i = 0; i < static_cast<int>(m_activeAsset->subtitleTracks.size()); ++i) {
+            const auto& st = m_activeAsset->subtitleTracks[static_cast<std::size_t>(i)];
+            QString desc = QStringLiteral("#%1 · %2").arg(i + 1).arg(st.codecName.toUpper());
+            if (!st.language.isEmpty()) desc += QStringLiteral(" (%1)").arg(st.language);
+            if (!st.title.isEmpty()) desc += QStringLiteral(" - %1").arg(st.title);
+            labels << desc;
+        }
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(
+            this, QStringLiteral("选择内置字幕轨道"),
+            QStringLiteral("检测到该视频包含多个内置字幕轨，请选择要提取的一条："),
+            labels, 0, false, &ok);
+        if (!ok) return;
+        subOrderIdx = std::max(0, static_cast<int>(labels.indexOf(picked)));
+    }
+
+    const QString mediaPath = m_activeAsset->filePath;
+    const QString assetId = m_activeAsset->id;
+    statusBar()->showMessage(QStringLiteral("正在提取视频内置字幕轨道 #%1 ...").arg(subOrderIdx + 1));
+
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, mediaPath, assetId, subOrderIdx]() {
+        QString srtText;
+        QString err;
+        const bool ok = TranscodeQueueManager::extractEmbeddedSubtitleToSrt(
+            mediaPath, subOrderIdx, srtText, &err);
+        QMetaObject::invokeMethod(qApp, [self, assetId, subOrderIdx, ok, srtText, err]() {
+            if (!self) return;
+            if (!ok) {
+                QMessageBox::warning(self, QStringLiteral("内置字幕提取失败"), err);
+                self->statusBar()->showMessage(err, 5000);
+                return;
+            }
+            const auto segs = SpeechTranscriber::parseSubtitleText(srtText);
+            if (segs.empty()) {
+                QMessageBox::information(self, QStringLiteral("提示"),
+                                         QStringLiteral("该字幕轨内容为空或为图形位图字幕（PGS/DVD-Sub）无法直接转为文本。"));
+                return;
+            }
+            if (self->m_activeAsset && self->m_activeAsset->id == assetId) {
+                self->applyWorkbenchSubtitles(segs);
+            }
+            self->statusBar()->showMessage(
+                QStringLiteral("已成功提取内置字幕轨 #%1（共 %2 条）并同步到时间轴与预览")
+                    .arg(subOrderIdx + 1)
+                    .arg(segs.size()),
+                6000);
+            self->showToast(QStringLiteral("已提取 %1 条内置字幕到工作台").arg(segs.size()), ToastLevel::Success);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MainWindow::onAnalyzeAudioLoudness() {
+    if (!m_activeAsset.has_value() || !m_activeAsset->hasAudio) {
+        QMessageBox::information(this, QStringLiteral("音频响度检测"),
+                                 QStringLiteral("请先载入包含音轨的视频或音频文件。"));
+        return;
+    }
+
+    const MediaAsset asset = *m_activeAsset;
+    const int audioIdx = m_activeAudioIndex;
+    const ClipRegion clip = m_waveformWidget ? m_waveformWidget->clipRegion() : ClipRegion{};
+    const LoudnessStandard lstd = m_exportPanel
+                                      ? m_exportPanel->buildPreset().loudnessStandard
+                                      : LoudnessStandard::PodcastOrWebMinus16;
+    const double targetLufs = (lstd == LoudnessStandard::ShortVideoMinus14)
+                                  ? -14.0
+                                  : ((lstd == LoudnessStandard::BroadcastMinus23) ? -23.0 : -16.0);
+    statusBar()->showMessage(QStringLiteral("正在通过 FFmpeg EBU R128 测量「%1」音频响度，请稍候...")
+                                 .arg(asset.fileName));
+
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, asset, audioIdx, clip, targetLufs, lstd]() {
+        LoudnessReport rep = TranscodeQueueManager::measureAudioLoudness(asset.filePath, audioIdx, clip, lstd);
+        QMetaObject::invokeMethod(qApp, [self, asset, rep, targetLufs]() {
+            if (!self) return;
+            if (!rep.success) {
+                self->statusBar()->showMessage(
+                    rep.errorMessage.isEmpty() ? QStringLiteral("响度测量失败") : rep.errorMessage, 6000);
+                QMessageBox::warning(self, QStringLiteral("音频响度测量失败"), rep.errorMessage);
+                return;
+            }
+
+            self->statusBar()->showMessage(
+                QStringLiteral("响度分析完成：%1 · 综合响度 %2 LUFS · 真峰值 %3 dBTP")
+                    .arg(asset.fileName)
+                    .arg(rep.integratedLufs, 0, 'f', 1)
+                    .arg(rep.truePeakDbtp, 0, 'f', 1),
+                7000);
+
+            auto assessDelta = [](double measured, double stdTarget) -> QString {
+                const double diff = measured - stdTarget;
+                if (std::abs(diff) <= 0.8) {
+                    return QStringLiteral("✓ 达标 (差值 %1 LU)").arg(diff, 0, 'f', 1);
+                }
+                return diff > 0
+                           ? QStringLiteral("偏响 +%1 LU（建议开启响度均衡压限）").arg(diff, 0, 'f', 1)
+                           : QStringLiteral("偏轻 %1 LU（建议增益补偿）").arg(diff, 0, 'f', 1);
+            };
+
+            QDialog dlg(self);
+            dlg.setWindowTitle(QStringLiteral("EBU R128 音频响度检测报告 - %1").arg(asset.fileName));
+            dlg.resize(520, 340);
+            auto* lay = new QVBoxLayout(&dlg);
+            const QString reportText = QStringLiteral(
+                "文件名称：%1\n"
+                "──────────────────────────────\n"
+                "综合响度 (Integrated LUFS) ：%2 LUFS\n"
+                "真峰值电平 (True Peak)      ：%3 dBTP%4\n"
+                "响度动态范围 (LRA)          ：%5 LU\n"
+                "门限阈值 (Threshold)        ：%6 LUFS\n"
+                "──────────────────────────────\n"
+                "当前预设目标 (%7 LUFS)：%8\n"
+                "抖音 / B站 / YouTube (-14)  ：%9\n"
+                "播客 / 桌面媒体 (-16)       ：%10\n"
+                "广电播出标准 EBU R128 (-23) ：%11\n")
+                .arg(asset.fileName)
+                .arg(rep.integratedLufs, 0, 'f', 2)
+                .arg(rep.truePeakDbtp, 0, 'f', 2)
+                .arg(rep.truePeakDbtp > -0.2 ? QStringLiteral("  [⚠ 接近或超出 0 dBFS 削波风险]") : QString())
+                .arg(rep.loudnessRangeLu, 0, 'f', 2)
+                .arg(rep.thresholdLufs, 0, 'f', 2)
+                .arg(targetLufs, 0, 'f', 1)
+                .arg(assessDelta(rep.integratedLufs, targetLufs))
+                .arg(assessDelta(rep.integratedLufs, -14.0))
+                .arg(assessDelta(rep.integratedLufs, -16.0))
+                .arg(assessDelta(rep.integratedLufs, -23.0));
+
+            auto* edit = new QPlainTextEdit(reportText, &dlg);
+            edit->setReadOnly(true);
+            edit->setFont(QFont(QStringLiteral("Consolas"), 10));
+            lay->addWidget(edit, 1);
+
+            auto* btnRow = new QHBoxLayout();
+            auto* btnCopy = new QPushButton(QStringLiteral("复制报告"), &dlg);
+            auto* btnClose = new QPushButton(QStringLiteral("确定"), &dlg);
+            btnClose->setDefault(true);
+            btnRow->addWidget(btnCopy);
+            btnRow->addStretch(1);
+            btnRow->addWidget(btnClose);
+            lay->addLayout(btnRow);
+            connect(btnCopy, &QPushButton::clicked, &dlg, [reportText]() {
+                if (auto* cb = QGuiApplication::clipboard()) cb->setText(reportText);
+            });
+            connect(btnClose, &QPushButton::clicked, &dlg, &QDialog::accept);
+            dlg.exec();
+        }, Qt::QueuedConnection);
+    });
 }
 
 void MainWindow::activateAsset(const MediaAsset& asset) {
@@ -1766,6 +2539,13 @@ void MainWindow::activateAsset(const MediaAsset& asset) {
     m_spectrumWidget->setHasAudio(asset.hasAudio);
 
     m_mpvWidget->loadFile(asset.filePath, isVideo);
+    m_videoRotateDeg = 0;
+    m_mpvWidget->setVideoRotate(0);
+    if (m_btnVideoRotate) m_btnVideoRotate->setText(QStringLiteral("旋转 90°"));
+    if (m_exportPanel) m_exportPanel->setVideoRotateDegrees(0);
+    if (m_comboVideoAspect) {
+        m_mpvWidget->setAspectMode(m_comboVideoAspect->currentData().toString());
+    }
     m_mpvWidget->setPlaybackRate(m_comboSpeed->currentData().toDouble());
     m_mpvWidget->setVolume(m_sliderVolume->value());
     m_mpvWidget->setMuted(m_muted);
@@ -1850,7 +2630,7 @@ void MainWindow::onQuickVideoToAudio() {
         if (!res.coverArt.isNull()) m_coverMap.insert(res.asset.id, res.coverArt);
         AppSettings::instance().addRecentFile(res.asset.filePath);
         rebuildRecentMenu();
-        m_leftPanel->addOrSelectAsset(res.asset);
+        m_leftPanel->addOrSelectAsset(res.asset, true, res.coverArt);
         activateAsset(res.asset);
     }
 
@@ -1865,7 +2645,8 @@ void MainWindow::onQuickVideoToAudio() {
     preset.exportMode = ExportMode::AudioOnly;
     const QString defaultExt = formatExtension(preset.format);
     const QFileInfo srcInfo(m_activeAsset->filePath);
-    const QString outDir = preset.outputDir.isEmpty() ? srcInfo.absolutePath() : preset.outputDir;
+    const QString baseOutDir = preset.outputDir.isEmpty() ? srcInfo.absolutePath() : preset.outputDir;
+    const QString outDir = TranscodeQueueManager::resolveOutputDirectoryForMode(baseOutDir, preset.exportMode);
     QDir().mkpath(outDir);
 
     const QString suggestedName = (preset.clip.enabled && preset.clip.endSec > preset.clip.startSec)
@@ -1934,10 +2715,11 @@ void MainWindow::enqueueAssets(const std::vector<MediaAsset>& assets, bool switc
                              QStringLiteral("请先在右侧「音视频配音 / 混音设置」中选择有效的外部音频文件。"));
         return;
     }
-    if (basePreset.exportMode == ExportMode::VideoBurnSubtitles &&
+    if ((basePreset.exportMode == ExportMode::VideoBurnSubtitles ||
+         basePreset.exportMode == ExportMode::VideoSoftSubtitles) &&
         !QFileInfo::exists(basePreset.subtitleFilePath)) {
         QMessageBox::warning(this, QStringLiteral("缺少字幕文件"),
-                             QStringLiteral("请先在右侧「字幕硬烧录设置」中选择有效的字幕文件，或先执行 AI 转字幕并应用到工作台。"));
+                             QStringLiteral("请先在右侧选择有效的字幕文件（.srt/.ass/.vtt），或先执行 AI 转字幕 / 提取内置字幕。"));
         return;
     }
     if ((basePreset.exportMode == ExportMode::ConcatKeepAudio ||
@@ -2015,6 +2797,10 @@ void MainWindow::enqueueAssets(const std::vector<MediaAsset>& assets, bool switc
         if (!m_activeAsset || m_activeAsset->id != asset.id) {
             taskPreset.audioIndex = 0;
             taskPreset.clip = {};
+        }
+        const int trackIdx = taskPreset.audioIndex;
+        if (asset.hasAudio && trackIdx >= 0 && trackIdx < static_cast<int>(asset.audioTracks.size())) {
+            taskPreset.sourceAudioCodec = asset.audioTracks[static_cast<std::size_t>(trackIdx)].codecName;
         }
 
         ConvertTask task;
@@ -2302,6 +3088,10 @@ void MainWindow::openSettingsAtTab(int initialTab) {
     connect(&dlg, &SettingsDialog::cacheCleared, this, [this]() {
         statusBar()->showMessage(QStringLiteral("已清空声波缓存目录"), 4000);
     });
+    connect(&dlg, &SettingsDialog::settingsApplied, this, [this](const AppConfig&) {
+        applyAppSettings();
+        statusBar()->showMessage(QStringLiteral("系统设置已保存并立即生效"), 4000);
+    });
     if (dlg.exec() == QDialog::Accepted) {
         AppSettings::instance().updateConfig(dlg.resultConfig());
         applyAppSettings();
@@ -2383,14 +3173,11 @@ void MainWindow::updatePlaybackButtonsState() {
     m_btnBack5->setEnabled(hasMedia);
     m_btnFwd5->setEnabled(hasMedia);
     m_btnStop->setEnabled(hasMedia);
-    m_btnTopStop->setEnabled(hasMedia);
 
     const bool canPlay = hasMedia && m_isPaused;
     const bool canPause = hasMedia && !m_isPaused;
     m_btnPlay->setEnabled(canPlay);
-    m_btnTopPlay->setEnabled(canPlay);
     m_btnPause->setEnabled(canPause);
-    m_btnTopPause->setEnabled(canPause);
 }
 
 void MainWindow::onShowInFolder(const QString& filePath) {
@@ -2486,7 +3273,231 @@ void MainWindow::updateTimelineZoomHud() {
     }
 }
 
+void MainWindow::setRealtimeSpectrumEnabled(bool enabled, bool persist) {
+    if (!m_specContainer || !m_spectrumWidget) {
+        return;
+    }
+    m_realtimeSpectrumEnabled = enabled;
+    m_spectrumWidget->setAnalysisEnabled(enabled);
+
+    if (m_centerSplit && m_centerSplit->count() >= 2) {
+        const QList<int> curSizes = m_centerSplit->sizes();
+        const int totalH = std::max(200, curSizes[0] + curSizes[1]);
+        if (!enabled) {
+            if (curSizes[1] > 48) {
+                m_savedSpecHeight = curSizes[1];
+            }
+            m_spectrumWidget->setVisible(false);
+            if (m_specModeFrame) m_specModeFrame->setVisible(false);
+            m_specContainer->setMinimumHeight(34);
+            m_specContainer->setMaximumHeight(34);
+            m_centerSplit->setSizes({std::max(110, totalH - 34), 34});
+        } else {
+            m_specContainer->setMinimumHeight(82);
+            m_specContainer->setMaximumHeight(QWIDGETSIZE_MAX);
+            m_spectrumWidget->setVisible(true);
+            if (m_specModeFrame) m_specModeFrame->setVisible(true);
+            const int restoreH = std::clamp(m_savedSpecHeight, 95, std::max(120, totalH / 2));
+            m_centerSplit->setSizes({std::max(110, totalH - restoreH), restoreH});
+        }
+    } else {
+        m_spectrumWidget->setVisible(enabled);
+        if (m_specModeFrame) m_specModeFrame->setVisible(enabled);
+    }
+
+    if (m_lblSpecTitle) {
+        m_lblSpecTitle->setText(enabled ? QStringLiteral("实时声波分析")
+                                        : QStringLiteral("实时声波分析（已关闭）"));
+    }
+    if (m_btnToggleSpectrum) {
+        QSignalBlocker blk(m_btnToggleSpectrum);
+        m_btnToggleSpectrum->setChecked(enabled);
+        m_btnToggleSpectrum->setText(enabled ? QStringLiteral("▾ 关闭分析")
+                                             : QStringLiteral("▸ 开启分析"));
+    }
+    if (m_actToggleSpectrum) {
+        QSignalBlocker blk(m_actToggleSpectrum);
+        m_actToggleSpectrum->setChecked(enabled);
+    }
+    if (persist) {
+        AppConfig cfg = AppSettings::instance().config();
+        if (cfg.realtimeSpectrumEnabled != enabled) {
+            cfg.realtimeSpectrumEnabled = enabled;
+            AppSettings::instance().updateConfig(cfg);
+        }
+        statusBar()->showMessage(
+            enabled ? QStringLiteral("已开启实时声波分析（60fps 频谱/示波/语谱/电平表）")
+                    : QStringLiteral("已关闭实时声波分析（已暂停 FFT 计算并释放画面空间）"),
+            3000);
+    }
+}
+
+void MainWindow::setTimelineCollapsed(bool collapsed) {
+    if (!m_waveContainer || !m_waveBodyWidget || !m_mainVerticalSplit) {
+        return;
+    }
+    if (m_timelineCollapsed == collapsed) {
+        return;
+    }
+
+    const int totalH = std::max(360, m_mainVerticalSplit->height());
+    if (collapsed) {
+        const QList<int> curSizes = m_mainVerticalSplit->sizes();
+        if (curSizes.size() >= 2 && curSizes[1] >= 120) {
+            m_savedTimelineHeight = curSizes[1];
+        }
+        m_timelineCollapsed = true;
+        m_waveBodyWidget->setVisible(false);
+        if (m_waveTopControls) m_waveTopControls->setVisible(false);
+        constexpr int kCollapsedH = 34;
+        m_waveContainer->setMinimumHeight(kCollapsedH);
+        m_waveContainer->setMaximumHeight(kCollapsedH);
+        m_mainVerticalSplit->setSizes({std::max(200, totalH - kCollapsedH), kCollapsedH});
+        if (m_btnToggleTimeline) {
+            m_btnToggleTimeline->setText(QStringLiteral("▸ 展开时间轴"));
+        }
+        statusBar()->showMessage(QStringLiteral("已收起下方音频时间轴（点击「展开时间轴」或按 Ctrl+T 随时恢复）"), 3500);
+    } else {
+        m_timelineCollapsed = false;
+        m_waveContainer->setMinimumHeight(140);
+        m_waveContainer->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_waveBodyWidget->setVisible(true);
+        if (m_waveTopControls) m_waveTopControls->setVisible(true);
+        const int restoreH = std::clamp(m_savedTimelineHeight, 160, std::max(180, static_cast<int>(totalH * 0.55)));
+        m_mainVerticalSplit->setSizes({std::max(200, totalH - restoreH), restoreH});
+        if (m_btnToggleTimeline) {
+            m_btnToggleTimeline->setText(QStringLiteral("▾ 收起时间轴"));
+        }
+        statusBar()->showMessage(QStringLiteral("已展开下方音频时间轴"), 2500);
+    }
+
+    if (m_actToggleTimeline) {
+        QSignalBlocker blk(m_actToggleTimeline);
+        m_actToggleTimeline->setChecked(!m_timelineCollapsed);
+    }
+}
+
+void MainWindow::setAlwaysOnTop(bool enabled) {
+    const bool wasFull = isFullScreen();
+    const bool wasMax = isMaximized();
+    setWindowFlag(Qt::WindowStaysOnTopHint, enabled);
+    if (wasFull) showFullScreen();
+    else if (wasMax) showMaximized();
+    else show();
+    applyWindowsDarkTitleBar(AppSettings::instance().config().uiTheme == UiTheme::DarkObsidian);
+    statusBar()->showMessage(enabled ? QStringLiteral("已开启窗口置顶显示") : QStringLiteral("已取消窗口置顶"), 2500);
+}
+
+void MainWindow::setVideoViewportMode(VideoViewportMode mode) {
+    if (!m_videoStageContainer || !m_stageStack || !m_centerSplit) {
+        return;
+    }
+    if (m_videoViewportMode == mode) {
+        return;
+    }
+
+    // Snapshot normal workspace state once when entering a special viewport mode
+    if (m_videoViewportMode == VideoViewportMode::Normal) {
+        m_savedLeftVisible = m_leftPanel ? !m_leftPanel->isHidden() : true;
+        m_savedRightVisible = m_exportPanel ? !m_exportPanel->isHidden() : true;
+        m_savedSpecVisible = m_specContainer ? !m_specContainer->isHidden() : true;
+        m_savedTimelineCollapsed = m_timelineCollapsed;
+        m_savedWasWindowMaximized = isMaximized();
+        m_savedCenterSizes = m_centerSplit->sizes();
+    }
+
+    // Leaving Fullscreen restores chrome & window state first
+    if (m_videoViewportMode == VideoViewportMode::Fullscreen && mode != VideoViewportMode::Fullscreen) {
+        if (menuBar()) menuBar()->setVisible(true);
+        if (m_mainToolBar) m_mainToolBar->setVisible(true);
+        if (statusBar()) statusBar()->setVisible(true);
+        if (m_savedWasWindowMaximized) showMaximized();
+        else showNormal();
+    }
+
+    m_videoViewportMode = mode;
+
+    if (mode == VideoViewportMode::Normal) {
+        m_videoStageContainer->setMinimumHeight(110);
+        m_videoStageContainer->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_stageStack->setVisible(true);
+        if (m_leftPanel) m_leftPanel->setVisible(m_savedLeftVisible);
+        if (m_exportPanel) m_exportPanel->setVisible(m_savedRightVisible);
+        if (m_specContainer) m_specContainer->setVisible(m_savedSpecVisible);
+        if (m_waveContainer) m_waveContainer->setVisible(true);
+        setTimelineCollapsed(m_savedTimelineCollapsed);
+        if (m_savedCenterSizes.size() >= 2 && m_savedCenterSizes[0] >= 110) {
+            m_centerSplit->setSizes(m_savedCenterSizes);
+        }
+        statusBar()->showMessage(QStringLiteral("视频视口已还原标准布局"), 2500);
+    } else if (mode == VideoViewportMode::Minimized) {
+        if (m_leftPanel) m_leftPanel->setVisible(m_savedLeftVisible);
+        if (m_exportPanel) m_exportPanel->setVisible(m_savedRightVisible);
+        if (m_specContainer) m_specContainer->setVisible(true);
+        if (m_waveContainer) m_waveContainer->setVisible(true);
+        setTimelineCollapsed(m_savedTimelineCollapsed);
+
+        // Keep live video visible in a compact mini-player viewport (32px header + ~116px live video)
+        m_stageStack->setVisible(true);
+        constexpr int kMiniStageH = 148;
+        m_videoStageContainer->setMinimumHeight(kMiniStageH);
+        m_videoStageContainer->setMaximumHeight(kMiniStageH);
+        const int ch = std::max(260, m_centerSplit->height());
+        m_centerSplit->setSizes({kMiniStageH, std::max(110, ch - kMiniStageH)});
+        statusBar()->showMessage(QStringLiteral("已切换为迷你视频播放小窗（保留实时画面，点击「还原」或按 Esc 恢复）"), 3500);
+    } else if (mode == VideoViewportMode::Maximized) {
+        m_videoStageContainer->setMinimumHeight(110);
+        m_videoStageContainer->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_stageStack->setVisible(true);
+        if (m_leftPanel) m_leftPanel->setVisible(false);
+        if (m_exportPanel) m_exportPanel->setVisible(false);
+        if (m_specContainer) m_specContainer->setVisible(false);
+        if (m_waveContainer) m_waveContainer->setVisible(false);
+        statusBar()->showMessage(QStringLiteral("视频视口已最大化（按 Esc 或再次点击「还原」恢复四周面板）"), 3500);
+    } else if (mode == VideoViewportMode::Fullscreen) {
+        m_videoStageContainer->setMinimumHeight(110);
+        m_videoStageContainer->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_stageStack->setVisible(true);
+        if (menuBar()) menuBar()->setVisible(false);
+        if (m_mainToolBar) m_mainToolBar->setVisible(false);
+        if (statusBar()) statusBar()->setVisible(false);
+        if (m_leftPanel) m_leftPanel->setVisible(false);
+        if (m_exportPanel) m_exportPanel->setVisible(false);
+        if (m_specContainer) m_specContainer->setVisible(false);
+        if (m_waveContainer) m_waveContainer->setVisible(false);
+        showFullScreen();
+    }
+
+    auto syncBtn = [](QPushButton* btn, bool checked, const QString& text) {
+        if (!btn) return;
+        QSignalBlocker blk(btn);
+        btn->setChecked(checked);
+        btn->setText(text);
+    };
+    syncBtn(m_btnVideoMinimize, mode == VideoViewportMode::Minimized,
+            mode == VideoViewportMode::Minimized ? QStringLiteral("还原") : QStringLiteral("最小化"));
+    syncBtn(m_btnVideoMaximize, mode == VideoViewportMode::Maximized,
+            mode == VideoViewportMode::Maximized ? QStringLiteral("还原") : QStringLiteral("最大化"));
+    syncBtn(m_btnVideoFullscreen, mode == VideoViewportMode::Fullscreen,
+            mode == VideoViewportMode::Fullscreen ? QStringLiteral("退出全屏") : QStringLiteral("全屏"));
+
+    if (m_actToggleLeftPanel && m_leftPanel) {
+        QSignalBlocker blk(m_actToggleLeftPanel);
+        m_actToggleLeftPanel->setChecked(!m_leftPanel->isHidden());
+    }
+    if (m_actToggleRightPanel && m_exportPanel) {
+        QSignalBlocker blk(m_actToggleRightPanel);
+        m_actToggleRightPanel->setChecked(!m_exportPanel->isHidden());
+    }
+}
+
 void MainWindow::applyWorkspacePreset(WorkspaceLayoutPreset preset, bool persist) {
+    if (m_videoViewportMode != VideoViewportMode::Normal) {
+        setVideoViewportMode(VideoViewportMode::Normal);
+    }
+    if (m_timelineCollapsed) {
+        setTimelineCollapsed(false);
+    }
     if (m_leftPanel) m_leftPanel->setVisible(true);
     if (m_exportPanel) m_exportPanel->setVisible(true);
     if (m_actToggleLeftPanel) m_actToggleLeftPanel->setChecked(true);
@@ -2563,9 +3574,15 @@ void MainWindow::saveWorkspaceLayout() const {
     if (!m_mainVerticalSplit || !m_upperSplit || !m_centerSplit) {
         return;
     }
+    if (m_videoViewportMode != VideoViewportMode::Normal) {
+        return;
+    }
+    const QString mainSplitState = m_timelineCollapsed
+        ? AppSettings::instance().config().mainSplitStateBase64
+        : QString::fromLatin1(m_mainVerticalSplit->saveState().toBase64());
     AppSettings::instance().updateLayoutStates(
         QString::fromLatin1(saveGeometry().toBase64()),
-        QString::fromLatin1(m_mainVerticalSplit->saveState().toBase64()),
+        mainSplitState,
         QString::fromLatin1(m_upperSplit->saveState().toBase64()),
         QString::fromLatin1(m_centerSplit->saveState().toBase64()));
 }
@@ -2586,6 +3603,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
 
     saveWorkspaceLayout();
+    saveAutosaveProjectDraft();
     m_silenceDetector.cancel();
     m_waveExtractor.cancel();
     m_refWaveExtractor.cancel();
@@ -2663,17 +3681,20 @@ void MainWindow::updateTimelineSelectionInfo() {
                     .arg(seg.endSec - seg.startSec, 0, 'f', 2)
                     .arg(nSegs)
                     .arg(totalKeptDur, 0, 'f', 2));
-            m_lblTimelineSelection->setStyleSheet(QStringLiteral("color: #38bdf8; font-size: 11px; font-weight: 600;"));
+            m_lblTimelineSelection->setStyleSheet(
+                QStringLiteral("color: %1; font-size: 11px; font-weight: 600;").arg(mm::theme::accentSkyHex()));
         } else if (!segs.empty()) {
             m_lblTimelineSelection->setText(
                 QStringLiteral("时间轴保留 %1 个片段（累计 %2s）：点击上方胶囊选中可继续剪辑，或点「合并分段」合并成整轨")
                     .arg(nSegs)
                     .arg(totalKeptDur, 0, 'f', 2));
-            m_lblTimelineSelection->setStyleSheet(QStringLiteral("color: #2dd4bf; font-size: 11px; font-weight: 500;"));
+            m_lblTimelineSelection->setStyleSheet(
+                QStringLiteral("color: %1; font-size: 11px; font-weight: 500;").arg(mm::theme::accentTealHex()));
         } else {
             m_lblTimelineSelection->setText(
                 QStringLiteral("多轨时间轴：框选后「切分选区(X)」或红线处「分割(S)」拆段，再合并、裁剪或删段"));
-            m_lblTimelineSelection->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px; font-weight: 500;"));
+            m_lblTimelineSelection->setStyleSheet(
+                QStringLiteral("color: %1; font-size: 11px; font-weight: 500;").arg(mm::theme::textSecondaryHex()));
         }
     }
 }
@@ -2917,6 +3938,18 @@ void MainWindow::onTimelineReset() {
 
 void MainWindow::onTimelineUndo() {
     if (m_timelineUndoStack.empty()) return;
+    auto subtitlesEqual = [](const std::vector<SubtitleSegment>& a, const std::vector<SubtitleSegment>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (std::abs(a[i].startSec - b[i].startSec) > 1e-4 ||
+                std::abs(a[i].endSec - b[i].endSec) > 1e-4 ||
+                a[i].text != b[i].text) {
+                return false;
+            }
+        }
+        return true;
+    };
+
     TimelineEditSnapshot redoSnap;
     redoSnap.markers = m_waveformWidget->segmentMarkers();
     redoSnap.subtitles = m_workbenchSubtitles;
@@ -2928,12 +3961,28 @@ void MainWindow::onTimelineUndo() {
     m_waveformWidget->setSegmentMarkers(snap.markers);
     m_waveformWidget->setSelectedMarkerId(snap.selectedSegmentId);
     m_exportPanel->setSelectedSegmentId(snap.selectedSegmentId);
+    if (!subtitlesEqual(snap.subtitles, m_workbenchSubtitles)) {
+        applyWorkbenchSubtitles(snap.subtitles);
+    }
     updateTimelineHistoryButtons();
+    updateTimelineSelectionInfo();
     statusBar()->showMessage(QStringLiteral("已撤销上一步时间轴编辑"), 3000);
 }
 
 void MainWindow::onTimelineRedo() {
     if (m_timelineRedoStack.empty()) return;
+    auto subtitlesEqual = [](const std::vector<SubtitleSegment>& a, const std::vector<SubtitleSegment>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (std::abs(a[i].startSec - b[i].startSec) > 1e-4 ||
+                std::abs(a[i].endSec - b[i].endSec) > 1e-4 ||
+                a[i].text != b[i].text) {
+                return false;
+            }
+        }
+        return true;
+    };
+
     TimelineEditSnapshot undoSnap;
     undoSnap.markers = m_waveformWidget->segmentMarkers();
     undoSnap.subtitles = m_workbenchSubtitles;
@@ -2945,6 +3994,9 @@ void MainWindow::onTimelineRedo() {
     m_waveformWidget->setSegmentMarkers(snap.markers);
     m_waveformWidget->setSelectedMarkerId(snap.selectedSegmentId);
     m_exportPanel->setSelectedSegmentId(snap.selectedSegmentId);
+    if (!subtitlesEqual(snap.subtitles, m_workbenchSubtitles)) {
+        applyWorkbenchSubtitles(snap.subtitles);
+    }
     updateTimelineHistoryButtons();
     updateTimelineSelectionInfo();
     statusBar()->showMessage(QStringLiteral("已重做时间轴编辑"), 3000);
@@ -3115,7 +4167,8 @@ void MainWindow::onRenderMergeAndReload() {
     preset.conflictStrategy = ConflictStrategy::Rename;
 
     const QFileInfo srcInfo(m_activeAsset->filePath);
-    const QString outDir = preset.outputDir.isEmpty() ? srcInfo.absolutePath() : preset.outputDir;
+    const QString baseOutDir = preset.outputDir.isEmpty() ? srcInfo.absolutePath() : preset.outputDir;
+    const QString outDir = TranscodeQueueManager::resolveOutputDirectoryForMode(baseOutDir, preset.exportMode);
     QDir().mkpath(outDir);
     const QString ext = isVideo ? QStringLiteral("mp4") : formatExtension(preset.format);
     QSet<QString> reserved;

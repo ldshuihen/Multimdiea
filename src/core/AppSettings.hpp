@@ -32,9 +32,12 @@ struct AppConfig {
     bool exportToSourceDir = false;
     LoudnessStandard defaultLoudnessStandard = LoudnessStandard::PodcastOrWebMinus16;
     VideoQualityPreset defaultVideoQuality = VideoQualityPreset::Balanced;
+    VideoEncoderBackend defaultVideoEncoder = VideoEncoderBackend::Auto;
     SubtitleBurnStyle defaultBurnStyle;
 
     // Playback, timeline, silence & subtitle UX defaults
+    UiTheme uiTheme = UiTheme::DarkObsidian;
+    bool realtimeSpectrumEnabled = true;
     int seekStepSec = 5;
     double silenceThresholdDb = -35.0;
     double silenceMinDurationSec = 0.6;
@@ -44,6 +47,23 @@ struct AppConfig {
     int aiRequestTimeoutSec = 120;
     NetworkProxyMode networkProxyMode = NetworkProxyMode::System;
     QString customProxyUrl;
+
+    // Tab 4: Shortcuts, project automation, naming & engine environment
+    ShortcutPreset shortcutPreset = ShortcutPreset::DefaultWorkbench;
+    int autosaveIntervalMin = 3; // 0 = disabled, 1..30 min
+    bool autoRestoreLastProject = false;
+    bool beepOnQueueFinished = true;
+    bool openFolderOnQueueFinished = false;
+    QString outputNameTemplate = QStringLiteral("{name}");
+    bool organizeOutputByMediaKind = false;
+    OutputArchiveMode outputArchiveMode = OutputArchiveMode::Flat;
+    QString outputDirAudio;
+    QString outputDirVideoEdit;
+    QString outputDirSubtitleBurn;
+    QString outputDirConcat;
+    QString outputDirSplice;
+    QString customFfmpegPath;
+    int logRetentionDays = 14;
 
     QString windowGeometryBase64;
     QString mainSplitStateBase64;
@@ -58,6 +78,9 @@ public:
     static void applyLocalEnvironmentSecrets(
         AppConfig& cfg,
         const QProcessEnvironment& env = QProcessEnvironment::systemEnvironment());
+    [[nodiscard]] static QString protectSecretForLocalStorage(const QString& plainText);
+    [[nodiscard]] static QString unprotectSecretFromLocalStorage(const QString& storedText);
+    [[nodiscard]] static bool areSettingFieldsEqual(const AppConfig& a, const AppConfig& b);
     [[nodiscard]] static QString dataDirectory();
     [[nodiscard]] static qint64 tempWorkbenchBytes();
     static void clearTempWorkbenchFiles();
@@ -81,7 +104,7 @@ public:
 private:
     AppSettings();
     void ensureDefaultProfiles();
-    void load();
+    bool load(bool* outFoundLegacyPlaintextSecrets = nullptr);
     void save() const;
 
     QString m_configPath;

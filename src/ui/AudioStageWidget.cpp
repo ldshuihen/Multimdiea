@@ -17,20 +17,16 @@ AudioStageWidget::AudioStageWidget(QWidget* parent)
     outerLayout->addStretch(1);
 
     m_deckCard = new QFrame(this);
+    m_deckCard->setObjectName(QStringLiteral("audioDeckCard"));
     m_deckCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-    m_deckCard->setStyleSheet(QStringLiteral(
-        "QFrame { background-color: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #141923, stop:1 #10151e); "
-        "border: 1px solid #242e40; border-radius: 14px; }"));
     auto* cardLayout = new QHBoxLayout(m_deckCard);
     cardLayout->setContentsMargins(18, 14, 22, 14);
     cardLayout->setSpacing(18);
 
     m_coverLabel = new QLabel(m_deckCard);
+    m_coverLabel->setObjectName(QStringLiteral("audioCoverBox"));
     m_coverLabel->setFixedSize(128, 128);
     m_coverLabel->setAlignment(Qt::AlignCenter);
-    m_coverLabel->setStyleSheet(QStringLiteral(
-        "background-color: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #17253b, stop:1 #0d1522); "
-        "border: 1px solid #2d4263; border-radius: 12px; color: #38bdf8; font-size: 36px; font-weight: 700;"));
     m_coverLabel->setText(QStringLiteral("♪"));
     cardLayout->addWidget(m_coverLabel);
 
@@ -39,23 +35,19 @@ AudioStageWidget::AudioStageWidget(QWidget* parent)
     infoCol->addStretch(1);
 
     m_badgeLabel = new QLabel(QStringLiteral("MASTERING AUDIO DECK"), m_deckCard);
-    m_badgeLabel->setStyleSheet(QStringLiteral(
-        "background-color: #0b1626; border: 1px solid #1e3a5f; border-radius: 4px; "
-        "color: #38bdf8; font-size: 10px; font-weight: 700; letter-spacing: 1px; padding: 2px 8px;"));
+    m_badgeLabel->setObjectName(QStringLiteral("audioBadge"));
     m_badgeLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     infoCol->addWidget(m_badgeLabel);
 
     m_titleLabel = new QLabel(QStringLiteral("未选择音频"), m_deckCard);
-    m_titleLabel->setStyleSheet(QStringLiteral("font-size: 19px; font-weight: 700; color: #f8fafc; border: none; background: transparent;"));
+    m_titleLabel->setObjectName(QStringLiteral("audioTitle"));
     m_titleLabel->setWordWrap(true);
     m_titleLabel->setMinimumWidth(60);
     m_titleLabel->setMaximumWidth(560);
     infoCol->addWidget(m_titleLabel);
 
     m_metaLabel = new QLabel(m_deckCard);
-    m_metaLabel->setStyleSheet(QStringLiteral(
-        "font-family: Consolas, monospace; font-size: 12px; color: #94a3b8; "
-        "background-color: #0b0e14; border: 1px solid #1e2636; border-radius: 6px; padding: 6px 12px;"));
+    m_metaLabel->setObjectName(QStringLiteral("audioMeta"));
     m_metaLabel->setWordWrap(true);
     m_metaLabel->setMinimumWidth(40);
     m_metaLabel->setMaximumWidth(580);

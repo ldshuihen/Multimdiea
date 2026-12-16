@@ -1,27 +1,36 @@
 #include "SettingsDialog.hpp"
 #include "StudioSplitter.hpp"
 #include "SubtitleStyleUiHelper.hpp"
+#include "ThemePalette.hpp"
 #include "core/AppLogger.hpp"
+#include "core/CrashReporter.hpp"
+#include "core/TranscodeQueue.hpp"
 
 #include <QColor>
 #include <QColorDialog>
+#include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPen>
 #include <QPlainTextEdit>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStandardPaths>
+#include <QThread>
 #include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -213,7 +222,16 @@ private:
 SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int initialTab)
     : QDialog(parent), m_cache(cache) {
     setWindowTitle(QStringLiteral("工作台系统与 AI 模型设置"));
-    resize(920, 680);
+    setMinimumSize(780, 520);
+    int targetW = 960;
+    int targetH = 680;
+    const QScreen* scr = (parent && parent->screen()) ? parent->screen() : QGuiApplication::primaryScreen();
+    if (scr) {
+        const QRect avail = scr->availableGeometry();
+        targetW = std::min(targetW, std::max(780, avail.width() - 48));
+        targetH = std::min(targetH, std::max(520, avail.height() - 68));
+    }
+    resize(targetW, targetH);
 
     const AppConfig cfg = AppSettings::instance().config();
     m_profiles = cfg.aiProfiles.empty() ? AppSettings::createDefaultAiProfiles() : cfg.aiProfiles;
@@ -228,8 +246,9 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
         area->setWidgetResizable(true);
         area->setFrameShape(QFrame::NoFrame);
         area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        area->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
-        inner->setStyleSheet(QStringLiteral("background: transparent;"));
+        area->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+        inner->setObjectName(QStringLiteral("settingsScrollInner"));
+        inner->setStyleSheet(QStringLiteral("#settingsScrollInner { background: transparent; }"));
         area->setWidget(inner);
         return area;
     };
@@ -239,11 +258,23 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     auto* genLayout = new QVBoxLayout(tabGeneral);
     genLayout->setSpacing(10);
 
-    auto* perfGroup = new QGroupBox(QStringLiteral("性能、播控与时间轴偏好"), tabGeneral);
+    auto* perfGroup = new QGroupBox(QStringLiteral("界面外观、性能与播控偏好"), tabGeneral);
     auto* perfForm = new QFormLayout(perfGroup);
+
+    m_comboUiTheme = new QComboBox(perfGroup);
+    m_comboUiTheme->addItem(QStringLiteral("深空黑曜石 (Dark Obsidian - 专业影音暗色)"), static_cast<int>(UiTheme::DarkObsidian));
+    m_comboUiTheme->addItem(QStringLiteral("晨曦浅色工作台 (Light Studio - 清爽明亮)"), static_cast<int>(UiTheme::LightStudio));
+    const int themeIdx = m_comboUiTheme->findData(static_cast<int>(cfg.uiTheme));
+    if (themeIdx >= 0) m_comboUiTheme->setCurrentIndex(themeIdx);
+    m_comboUiTheme->setToolTip(QStringLiteral("切换工作台全局色彩主题（也可随时点击主窗口顶部工具栏「浅色 / 深色」按钮一键切换）"));
+    perfForm->addRow(QStringLiteral("界面外观主题:"), m_comboUiTheme);
 
     m_spinConcurrency = new QSpinBox(perfGroup);
     m_spinConcurrency->setRange(1, 4);
+    if (m_comboUiTheme) {
+        const int tIdx = m_comboUiTheme->findData(static_cast<int>(cfg.uiTheme));
+        if (tIdx >= 0) m_comboUiTheme->setCurrentIndex(tIdx);
+    }
     m_spinConcurrency->setValue(cfg.maxConcurrency);
     perfForm->addRow(QStringLiteral("批量转码最大并发数:"), m_spinConcurrency);
 
@@ -364,7 +395,7 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     m_tabs->addTab(wrapScrollable(tabGeneral), QStringLiteral("基础性能、播控与缓存"));
 
     // ================= Tab 2: AI Models (Whisper + Qwen + OpenAI + Ollama) =================
-    auto* tabAi = new QWidget(m_tabs);
+    auto* tabAi = new QWidget();
     auto* aiOuter = new QVBoxLayout(tabAi);
     aiOuter->setSpacing(8);
 
@@ -406,6 +437,7 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
 
     // Profile list + editor splitter
     auto* profSplit = new StudioSplitter(Qt::Horizontal, tabAi);
+    profSplit->setMinimumHeight(320);
 
     auto* leftBox = new QWidget(profSplit);
     auto* leftLayout = new QVBoxLayout(leftBox);
@@ -486,10 +518,13 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
 
     auto* testRow = new QHBoxLayout();
     m_btnTestConn = new QPushButton(QStringLiteral("测试当前模型连接"), rightBox);
+    m_btnSaveProfNow = new QPushButton(QStringLiteral("保存模型与密钥"), rightBox);
+    m_btnSaveProfNow->setToolTip(QStringLiteral("立即保存当前大模型参数与 API 密钥到本机配置并生效（不关闭设置窗口）"));
     m_lblTestStatus = new QLabel(QStringLiteral("未测试"), rightBox);
     m_lblTestStatus->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 12px;"));
     m_lblTestStatus->setWordWrap(true);
     testRow->addWidget(m_btnTestConn);
+    testRow->addWidget(m_btnSaveProfNow);
     testRow->addWidget(m_lblTestStatus, 1);
     rightForm->addRow(QStringLiteral("连通性校验:"), testRow);
 
@@ -531,7 +566,7 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     dlLayout->addLayout(dlProgRow);
 
     aiOuter->addWidget(dlGroup);
-    m_tabs->addTab(tabAi, QStringLiteral("AI 模型管理 (Whisper / 千问 / 豆包 / 混元 / 百度 / Ollama)"));
+    m_tabs->addTab(wrapScrollable(tabAi), QStringLiteral("AI 模型管理 (Whisper / 千问 / 豆包 / 混元 / 百度 / Ollama)"));
 
     // ================= Tab 3: Delivery Standards, Default Encoders & Subtitle Burn-in =================
     auto* tabDelivery = new QWidget();
@@ -596,13 +631,30 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     vidEncRow->addWidget(m_comboDefaultVideoQuality, 1);
     vidEncRow->addWidget(m_comboDefaultConflict);
     loudForm->addRow(QStringLiteral("视频画质 / 重名策略:"), vidEncRow);
+
+    m_comboDefaultVideoEncoder = new QComboBox(loudGroup);
+    for (VideoEncoderBackend enc : {
+             VideoEncoderBackend::Auto,
+             VideoEncoderBackend::SoftwareX264,
+             VideoEncoderBackend::NvencH264,
+             VideoEncoderBackend::QsvH264,
+             VideoEncoderBackend::AmfH264,
+             VideoEncoderBackend::SoftwareX265,
+             VideoEncoderBackend::NvencHevc,
+             VideoEncoderBackend::QsvHevc,
+             VideoEncoderBackend::AmfHevc}) {
+        m_comboDefaultVideoEncoder->addItem(videoEncoderDisplayName(enc), static_cast<int>(enc));
+    }
+    const int veIdx = m_comboDefaultVideoEncoder->findData(static_cast<int>(cfg.defaultVideoEncoder));
+    if (veIdx >= 0) m_comboDefaultVideoEncoder->setCurrentIndex(veIdx);
+    m_comboDefaultVideoEncoder->setToolTip(
+        QStringLiteral("支持 NVIDIA NVENC / Intel QSV / AMD AMF 硬件加速；失败时自动回退至 libx264 软编码"));
+    loudForm->addRow(QStringLiteral("视频硬件编码器:"), m_comboDefaultVideoEncoder);
     loudLayout->addLayout(loudForm);
 
     m_lblLoudnessSpec = new QLabel(loudnessSpecHint(cfg.defaultLoudnessStandard), loudGroup);
+    m_lblLoudnessSpec->setObjectName(QStringLiteral("infoSpecBox"));
     m_lblLoudnessSpec->setWordWrap(true);
-    m_lblLoudnessSpec->setStyleSheet(
-        QStringLiteral("color: #94a3b8; font-size: 12px; background-color: #0f1319; "
-                       "border: 1px solid #263042; border-radius: 6px; padding: 8px;"));
     loudLayout->addWidget(m_lblLoudnessSpec);
     delivLayout->addWidget(loudGroup);
 
@@ -746,25 +798,280 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
 
     m_tabs->addTab(wrapScrollable(tabDelivery), QStringLiteral("交付标准、默认编码与字幕外观"));
 
-    m_tabs->setCurrentIndex(std::clamp(initialTab, 0, 2));
+    // ================= Tab 4: Shortcuts, Project Automation, Naming & Engine Environment =================
+    auto* tabEnv = new QWidget();
+    auto* envLayout = new QVBoxLayout(tabEnv);
+    envLayout->setSpacing(10);
+
+    // 4.1 Shortcut Preset
+    auto* scGroup = new QGroupBox(QStringLiteral("剪辑快捷键方案"), tabEnv);
+    auto* scLayout = new QVBoxLayout(scGroup);
+    scLayout->setSpacing(8);
+
+    auto* scForm = new QFormLayout();
+    m_comboShortcutPreset = new QComboBox(scGroup);
+    m_comboShortcutPreset->addItem(QStringLiteral("默认工作台方案（S 分割 / X 切分选区 / C 裁剪 / Ctrl+M 合并）"),
+                                   static_cast<int>(ShortcutPreset::DefaultWorkbench));
+    m_comboShortcutPreset->addItem(QStringLiteral("剪映专业版习惯（Ctrl+B 分割 / Shift+B 切分 / Q 裁剪 / Ctrl+G 合并）"),
+                                   static_cast<int>(ShortcutPreset::CapCutStyle));
+    m_comboShortcutPreset->addItem(QStringLiteral("Premiere Pro 习惯（Ctrl+K 分割 / Shift+K 切分 / C 裁剪 / Ctrl+M 合并）"),
+                                   static_cast<int>(ShortcutPreset::PremiereStyle));
+    const int scIdx = m_comboShortcutPreset->findData(static_cast<int>(cfg.shortcutPreset));
+    if (scIdx >= 0) m_comboShortcutPreset->setCurrentIndex(scIdx);
+    scForm->addRow(QStringLiteral("键位映射方案:"), m_comboShortcutPreset);
+    scLayout->addLayout(scForm);
+
+    m_lblShortcutSummary = new QLabel(scGroup);
+    m_lblShortcutSummary->setObjectName(QStringLiteral("infoSpecBox"));
+    m_lblShortcutSummary->setWordWrap(true);
+    scLayout->addWidget(m_lblShortcutSummary);
+    envLayout->addWidget(scGroup);
+
+    // 4.2 Project Automation & Queue Completion
+    auto* autoGroup = new QGroupBox(QStringLiteral("工程自动保存与转换队列提醒"), tabEnv);
+    auto* autoForm = new QFormLayout(autoGroup);
+
+    m_spinAutosaveMin = new QSpinBox(autoGroup);
+    m_spinAutosaveMin->setRange(0, 30);
+    m_spinAutosaveMin->setSpecialValueText(QStringLiteral("关闭定时保存（仅退出时保存草稿）"));
+    m_spinAutosaveMin->setSuffix(QStringLiteral(" 分钟"));
+    m_spinAutosaveMin->setValue(cfg.autosaveIntervalMin);
+    m_spinAutosaveMin->setToolTip(QStringLiteral("每隔指定分钟自动保存当前 .mwb 工程草稿，防止异常断电丢失剪辑与字幕进度"));
+    autoForm->addRow(QStringLiteral("工程定时自动保存:"), m_spinAutosaveMin);
+
+    m_checkAutoRestoreProject = new QCheckBox(
+        QStringLiteral("启动软件时自动恢复上次未关闭的工程草稿（媒体、分段与字幕）"),
+        autoGroup);
+    m_checkAutoRestoreProject->setChecked(cfg.autoRestoreLastProject);
+    autoForm->addRow(QString(), m_checkAutoRestoreProject);
+
+    m_checkBeepOnQueueDone = new QCheckBox(
+        QStringLiteral("转换队列全部任务完成后播放系统提示音并弹出提醒"),
+        autoGroup);
+    m_checkBeepOnQueueDone->setChecked(cfg.beepOnQueueFinished);
+    autoForm->addRow(QString(), m_checkBeepOnQueueDone);
+
+    m_checkOpenFolderOnQueueDone = new QCheckBox(
+        QStringLiteral("转换队列全部完成后自动打开输出文件夹"),
+        autoGroup);
+    m_checkOpenFolderOnQueueDone->setChecked(cfg.openFolderOnQueueFinished);
+    autoForm->addRow(QString(), m_checkOpenFolderOnQueueDone);
+    envLayout->addWidget(autoGroup);
+
+    // 4.3 Output Naming Template & Per-Export-Type Folder Routing
+    auto* nameGroup = new QGroupBox(QStringLiteral("输出文件命名模板与按导出类型分目录"), tabEnv);
+    auto* nameLayout = new QVBoxLayout(nameGroup);
+    nameLayout->setSpacing(6);
+
+    auto* nameForm = new QFormLayout();
+    auto* tplRow = new QHBoxLayout();
+    m_editNameTemplate = new QLineEdit(cfg.outputNameTemplate, nameGroup);
+    m_editNameTemplate->setPlaceholderText(QStringLiteral("{name}"));
+    m_editNameTemplate->setToolTip(
+        QStringLiteral("支持占位符：{name}=原文件名，{date}=日期(YYYYMMDD)，{format}=输出格式，{mode}=模式标签"));
+    auto* btnTplDefault = new QPushButton(QStringLiteral("默认"), nameGroup);
+    auto* btnTplDate = new QPushButton(QStringLiteral("加日期"), nameGroup);
+    auto* btnTplFormat = new QPushButton(QStringLiteral("加格式"), nameGroup);
+    tplRow->addWidget(m_editNameTemplate, 1);
+    tplRow->addWidget(btnTplDefault);
+    tplRow->addWidget(btnTplDate);
+    tplRow->addWidget(btnTplFormat);
+    nameForm->addRow(QStringLiteral("文件名模板:"), tplRow);
+
+    m_comboArchiveMode = new QComboBox(nameGroup);
+    m_comboArchiveMode->addItem(
+        QStringLiteral("不分子目录（全部保存到默认输出目录或源文件目录）"),
+        static_cast<int>(OutputArchiveMode::Flat));
+    m_comboArchiveMode->addItem(
+        QStringLiteral("按媒体大类自动分目录（Audio / Video）"),
+        static_cast<int>(OutputArchiveMode::ByMediaKind));
+    m_comboArchiveMode->addItem(
+        QStringLiteral("按导出类型自动分目录（音频导出 / 字幕烧录 / 视频快剪 / 时间轴拼合 / 多文件拼接等）"),
+        static_cast<int>(OutputArchiveMode::ByExportType));
+    m_comboArchiveMode->addItem(
+        QStringLiteral("按导出类型自定义不同文件夹（每种类型可分别指定独立路径）"),
+        static_cast<int>(OutputArchiveMode::CustomPerExportType));
+    const int archIdx = m_comboArchiveMode->findData(static_cast<int>(cfg.outputArchiveMode));
+    if (archIdx >= 0) m_comboArchiveMode->setCurrentIndex(archIdx);
+    nameForm->addRow(QStringLiteral("分目录归档方式:"), m_comboArchiveMode);
+
+    m_customArchiveDirsBox = new QWidget(nameGroup);
+    auto* customDirForm = new QFormLayout(m_customArchiveDirsBox);
+    customDirForm->setContentsMargins(0, 4, 0, 4);
+    customDirForm->setSpacing(5);
+
+    auto makeDirRow = [this, customDirForm](const QString& label, const QString& initVal, QLineEdit*& outEdit) {
+        auto* row = new QHBoxLayout();
+        outEdit = new QLineEdit(initVal, m_customArchiveDirsBox);
+        outEdit->setPlaceholderText(QStringLiteral("留空则使用默认输出目录"));
+        auto* btn = new QPushButton(QStringLiteral("浏览"), m_customArchiveDirsBox);
+        connect(btn, &QPushButton::clicked, this, [this, outEdit, label]() {
+            const QString dir = QFileDialog::getExistingDirectory(
+                this, QStringLiteral("选择「%1」目标文件夹").arg(label), outEdit->text());
+            if (!dir.isEmpty()) {
+                outEdit->setText(dir);
+            }
+        });
+        connect(outEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+            refreshNamingTemplatePreview();
+        });
+        row->addWidget(outEdit, 1);
+        row->addWidget(btn);
+        customDirForm->addRow(label + QStringLiteral(":"), row);
+    };
+    makeDirRow(QStringLiteral("视频转音频 / 音频转换"), cfg.outputDirAudio, m_editDirAudio);
+    makeDirRow(QStringLiteral("视频快剪 / 静音 / 合成"), cfg.outputDirVideoEdit, m_editDirVideoEdit);
+    makeDirRow(QStringLiteral("视频硬字幕烧录"), cfg.outputDirSubtitleBurn, m_editDirSubtitleBurn);
+    makeDirRow(QStringLiteral("时间轴剪辑拼合"), cfg.outputDirConcat, m_editDirConcat);
+    makeDirRow(QStringLiteral("多文件音视频拼接"), cfg.outputDirSplice, m_editDirSplice);
+    m_customArchiveDirsBox->setVisible(cfg.outputArchiveMode == OutputArchiveMode::CustomPerExportType);
+
+    m_lblNameTemplatePreview = new QLabel(nameGroup);
+    m_lblNameTemplatePreview->setObjectName(QStringLiteral("infoSpecBox"));
+    m_lblNameTemplatePreview->setWordWrap(true);
+    nameForm->addRow(QStringLiteral("实时路径预览:"), m_lblNameTemplatePreview);
+
+    nameLayout->addLayout(nameForm);
+    nameLayout->addWidget(m_customArchiveDirsBox);
+    envLayout->addWidget(nameGroup);
+
+    // 4.4 External FFmpeg Engine & Local Hardware Matrix
+    auto* hwGroup = new QGroupBox(QStringLiteral("外部 FFmpeg 引擎与本机 GPU 编码环境"), tabEnv);
+    auto* hwLayout = new QVBoxLayout(hwGroup);
+    hwLayout->setSpacing(8);
+
+    auto* hwForm = new QFormLayout();
+    auto* ffRow = new QHBoxLayout();
+    m_editCustomFfmpeg = new QLineEdit(cfg.customFfmpegPath, hwGroup);
+    m_editCustomFfmpeg->setPlaceholderText(QStringLiteral("留空则自动使用软件内置 FFmpeg 8.1 引擎"));
+    auto* btnBrowseFfmpeg = new QPushButton(QStringLiteral("浏览"), hwGroup);
+    auto* btnClearFfmpeg = new QPushButton(QStringLiteral("恢复内置"), hwGroup);
+    ffRow->addWidget(m_editCustomFfmpeg, 1);
+    ffRow->addWidget(btnBrowseFfmpeg);
+    ffRow->addWidget(btnClearFfmpeg);
+    hwForm->addRow(QStringLiteral("自定义 FFmpeg 路径:"), ffRow);
+
+    m_spinLogRetentionDays = new QSpinBox(hwGroup);
+    m_spinLogRetentionDays->setRange(1, 90);
+    m_spinLogRetentionDays->setSuffix(QStringLiteral(" 天"));
+    m_spinLogRetentionDays->setValue(cfg.logRetentionDays);
+    hwForm->addRow(QStringLiteral("运行日志保留天数:"), m_spinLogRetentionDays);
+    hwLayout->addLayout(hwForm);
+
+    m_lblEnvMatrix = new QLabel(hwGroup);
+    m_lblEnvMatrix->setObjectName(QStringLiteral("infoSpecBox"));
+    m_lblEnvMatrix->setWordWrap(true);
+    m_lblEnvMatrix->setTextFormat(Qt::PlainText);
+    hwLayout->addWidget(m_lblEnvMatrix);
+
+    auto* probeRow = new QHBoxLayout();
+    m_btnProbeHardware = new QPushButton(QStringLiteral("实测本机 GPU 硬件编码器"), hwGroup);
+    m_btnProbeHardware->setToolTip(QStringLiteral("对 NVENC / QSV / AMF（H.264 与 H.265）执行 1 帧真实探针校验"));
+    probeRow->addWidget(m_btnProbeHardware);
+    probeRow->addStretch(1);
+    hwLayout->addLayout(probeRow);
+    envLayout->addWidget(hwGroup);
+    envLayout->addStretch(1);
+
+    m_tabs->addTab(wrapScrollable(tabEnv), QStringLiteral("快捷键、工程自动化与环境"));
+
+    connect(m_comboShortcutPreset, &QComboBox::currentIndexChanged, this, [this](int) {
+        refreshShortcutPresetPreview();
+    });
+    connect(m_editNameTemplate, &QLineEdit::textChanged, this, [this](const QString&) {
+        refreshNamingTemplatePreview();
+    });
+    connect(m_comboArchiveMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (m_customArchiveDirsBox && m_comboArchiveMode) {
+            const auto mode = static_cast<OutputArchiveMode>(m_comboArchiveMode->currentData().toInt());
+            m_customArchiveDirsBox->setVisible(mode == OutputArchiveMode::CustomPerExportType);
+        }
+        refreshNamingTemplatePreview();
+    });
+    connect(btnTplDefault, &QPushButton::clicked, this, [this]() {
+        m_editNameTemplate->setText(QStringLiteral("{name}"));
+    });
+    connect(btnTplDate, &QPushButton::clicked, this, [this]() {
+        m_editNameTemplate->setText(QStringLiteral("{date}_{name}"));
+    });
+    connect(btnTplFormat, &QPushButton::clicked, this, [this]() {
+        m_editNameTemplate->setText(QStringLiteral("{name}_{format}_{date}"));
+    });
+    connect(btnBrowseFfmpeg, &QPushButton::clicked, this, [this]() {
+        const QString exe = QFileDialog::getOpenFileName(
+            this,
+            QStringLiteral("选择自定义 ffmpeg 可执行文件"),
+            m_editCustomFfmpeg->text(),
+            QStringLiteral("可执行文件 (*.exe);;所有文件 (*.*)"));
+        if (!exe.isEmpty()) {
+            m_editCustomFfmpeg->setText(exe);
+        }
+    });
+    connect(btnClearFfmpeg, &QPushButton::clicked, this, [this]() {
+        m_editCustomFfmpeg->clear();
+    });
+    connect(m_btnProbeHardware, &QPushButton::clicked, this, [this]() {
+        refreshHardwareEnvMatrix(true);
+    });
+
+    refreshShortcutPresetPreview();
+    refreshNamingTemplatePreview();
+    refreshHardwareEnvMatrix(false);
+
+    m_tabs->setCurrentIndex(std::clamp(initialTab, 0, 3));
     root->addWidget(m_tabs, 1);
 
-    // Bottom Actions
-    auto* bottomRow = new QHBoxLayout();
-    auto* btnLogs = new QPushButton(QStringLiteral("查看运行日志..."), this);
-    auto* btnExportBackup = new QPushButton(QStringLiteral("导出配置..."), this);
-    auto* btnImportBackup = new QPushButton(QStringLiteral("导入配置..."), this);
+    // Bottom Footer: Row 1 = Utilities + Dirty Status | Divider | Row 2 = Apply / Save Settings / Cancel
+    auto* toolsRow = new QHBoxLayout();
+    toolsRow->setSpacing(6);
+    auto* btnLogs = new QPushButton(QStringLiteral("查看日志"), this);
+    auto* btnDiag = new QPushButton(QStringLiteral("导出诊断包"), this);
+    btnDiag->setToolTip(QStringLiteral("导出脱敏配置、日志、编码器环境与崩溃转储文件 (.zip)"));
+    auto* btnExportBackup = new QPushButton(QStringLiteral("导出配置"), this);
+    auto* btnImportBackup = new QPushButton(QStringLiteral("导入配置"), this);
     auto* btnResetDefaults = new QPushButton(QStringLiteral("恢复默认"), this);
-    auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    buttonBox->button(QDialogButtonBox::Ok)->setText(QStringLiteral("保存设置"));
-    buttonBox->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
-    bottomRow->addWidget(btnLogs);
-    bottomRow->addWidget(btnExportBackup);
-    bottomRow->addWidget(btnImportBackup);
-    bottomRow->addWidget(btnResetDefaults);
-    bottomRow->addStretch(1);
-    bottomRow->addWidget(buttonBox);
-    root->addLayout(bottomRow);
+
+    m_lblSaveStatus = new QLabel(
+        QStringLiteral("修改后可点击「保存设置」或「取消」"),
+        this);
+    m_lblSaveStatus->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 12px;"));
+    m_lblSaveStatus->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+    toolsRow->addWidget(btnLogs);
+    toolsRow->addWidget(btnDiag);
+    toolsRow->addWidget(btnExportBackup);
+    toolsRow->addWidget(btnImportBackup);
+    toolsRow->addWidget(btnResetDefaults);
+    toolsRow->addStretch(1);
+    toolsRow->addWidget(m_lblSaveStatus);
+    root->addLayout(toolsRow);
+
+    auto* footerLine = new QFrame(this);
+    footerLine->setObjectName(QStringLiteral("dialogFooterLine"));
+    footerLine->setFrameShape(QFrame::HLine);
+    root->addWidget(footerLine);
+
+    auto* actionRow = new QHBoxLayout();
+    actionRow->setSpacing(10);
+    m_btnApplySave = new QPushButton(QStringLiteral("应用"), this);
+    m_btnApplySave->setMinimumWidth(84);
+    m_btnApplySave->setToolTip(QStringLiteral("立即保存修改并生效，同时保持设置界面打开"));
+
+    auto* btnSaveAndClose = new QPushButton(QStringLiteral("保存设置"), this);
+    btnSaveAndClose->setObjectName(QStringLiteral("primaryButton"));
+    btnSaveAndClose->setMinimumWidth(112);
+    btnSaveAndClose->setDefault(true);
+    btnSaveAndClose->setToolTip(QStringLiteral("保存当前设置至本机配置并关闭窗口"));
+
+    m_btnCancelClose = new QPushButton(QStringLiteral("取消"), this);
+    m_btnCancelClose->setMinimumWidth(88);
+    m_btnCancelClose->setToolTip(QStringLiteral("取消未保存的修改并关闭设置界面"));
+
+    actionRow->addStretch(1);
+    actionRow->addWidget(m_btnApplySave);
+    actionRow->addWidget(btnSaveAndClose);
+    actionRow->addWidget(m_btnCancelClose);
+    root->addLayout(actionRow);
 
     // Connections
     connect(btnOutDir, &QPushButton::clicked, this, [this]() {
@@ -780,11 +1087,15 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     connect(btnImportBackup, &QPushButton::clicked, this, &SettingsDialog::onImportBackup);
     connect(btnResetDefaults, &QPushButton::clicked, this, &SettingsDialog::onResetAllDefaults);
     connect(btnLogs, &QPushButton::clicked, this, &SettingsDialog::onShowLogs);
-    connect(buttonBox, &QDialogButtonBox::accepted, this, [this]() {
+    connect(btnDiag, &QPushButton::clicked, this, &SettingsDialog::onExportDiagnostics);
+    connect(m_btnSaveProfNow, &QPushButton::clicked, this, &SettingsDialog::onApplySettings);
+    connect(m_btnApplySave, &QPushButton::clicked, this, &SettingsDialog::onApplySettings);
+    connect(btnSaveAndClose, &QPushButton::clicked, this, [this]() {
         saveEditorToCurrentProfile();
+        m_forceClosing = true;
         accept();
     });
-    connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(m_btnCancelClose, &QPushButton::clicked, this, &SettingsDialog::reject);
 
     connect(m_listProfiles, &QListWidget::currentRowChanged, this, &SettingsDialog::onProfileSelected);
     connect(btnAddProf, &QPushButton::clicked, this, &SettingsDialog::onAddCustomProfile);
@@ -944,6 +1255,10 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     if (asrIdx >= 0) m_comboDefaultAsr->setCurrentIndex(asrIdx);
     const int llmIdx = m_comboDefaultLlm->findData(cfg.activeLlmProfileId);
     if (llmIdx >= 0) m_comboDefaultLlm->setCurrentIndex(llmIdx);
+
+    m_savedBaseline = collectSnapshotWithActiveProfile();
+    installDirtyWatchers();
+    updateDirtyState();
 }
 
 SettingsDialog::~SettingsDialog() {
@@ -961,6 +1276,10 @@ void SettingsDialog::refreshCacheLabel() {
 }
 
 void SettingsDialog::applyConfigToUi(const AppConfig& cfg) {
+    if (m_comboUiTheme) {
+        const int tIdx = m_comboUiTheme->findData(static_cast<int>(cfg.uiTheme));
+        if (tIdx >= 0) m_comboUiTheme->setCurrentIndex(tIdx);
+    }
     m_spinConcurrency->setValue(cfg.maxConcurrency);
     m_spinSeekStepSec->setValue(cfg.seekStepSec);
     m_spinSilenceDb->setValue(cfg.silenceThresholdDb);
@@ -997,10 +1316,38 @@ void SettingsDialog::applyConfigToUi(const AppConfig& cfg) {
     if (brIdx >= 0) m_comboDefaultBitrate->setCurrentIndex(brIdx);
     const int vqIdx = m_comboDefaultVideoQuality->findData(static_cast<int>(cfg.defaultVideoQuality));
     if (vqIdx >= 0) m_comboDefaultVideoQuality->setCurrentIndex(vqIdx);
+    const int veIdx = m_comboDefaultVideoEncoder->findData(static_cast<int>(cfg.defaultVideoEncoder));
+    if (veIdx >= 0) m_comboDefaultVideoEncoder->setCurrentIndex(veIdx);
     const int confIdx = m_comboDefaultConflict->findData(static_cast<int>(cfg.defaultConflictStrategy));
     if (confIdx >= 0) m_comboDefaultConflict->setCurrentIndex(confIdx);
 
+    if (m_comboShortcutPreset) {
+        const int scIdx = m_comboShortcutPreset->findData(static_cast<int>(cfg.shortcutPreset));
+        if (scIdx >= 0) m_comboShortcutPreset->setCurrentIndex(scIdx);
+    }
+    if (m_spinAutosaveMin) m_spinAutosaveMin->setValue(cfg.autosaveIntervalMin);
+    if (m_checkAutoRestoreProject) m_checkAutoRestoreProject->setChecked(cfg.autoRestoreLastProject);
+    if (m_checkBeepOnQueueDone) m_checkBeepOnQueueDone->setChecked(cfg.beepOnQueueFinished);
+    if (m_checkOpenFolderOnQueueDone) m_checkOpenFolderOnQueueDone->setChecked(cfg.openFolderOnQueueFinished);
+    if (m_editNameTemplate) m_editNameTemplate->setText(cfg.outputNameTemplate);
+    if (m_comboArchiveMode) {
+        const int aIdx = m_comboArchiveMode->findData(static_cast<int>(cfg.outputArchiveMode));
+        if (aIdx >= 0) m_comboArchiveMode->setCurrentIndex(aIdx);
+    }
+    if (m_customArchiveDirsBox) {
+        m_customArchiveDirsBox->setVisible(cfg.outputArchiveMode == OutputArchiveMode::CustomPerExportType);
+    }
+    if (m_editDirAudio) m_editDirAudio->setText(cfg.outputDirAudio);
+    if (m_editDirVideoEdit) m_editDirVideoEdit->setText(cfg.outputDirVideoEdit);
+    if (m_editDirSubtitleBurn) m_editDirSubtitleBurn->setText(cfg.outputDirSubtitleBurn);
+    if (m_editDirConcat) m_editDirConcat->setText(cfg.outputDirConcat);
+    if (m_editDirSplice) m_editDirSplice->setText(cfg.outputDirSplice);
+    if (m_editCustomFfmpeg) m_editCustomFfmpeg->setText(cfg.customFfmpegPath);
+    if (m_spinLogRetentionDays) m_spinLogRetentionDays->setValue(cfg.logRetentionDays);
+
     applySubtitleStyleToUi(cfg.defaultBurnStyle);
+    refreshShortcutPresetPreview();
+    refreshNamingTemplatePreview();
     refreshCacheLabel();
 }
 
@@ -1220,8 +1567,11 @@ void SettingsDialog::onExportBackup() {
         QMessageBox::No);
     if (ans == QMessageBox::Cancel) return;
 
+    saveEditorToCurrentProfile();
     const AppConfig currentUiCfg = resultConfig();
     AppSettings::instance().updateConfig(currentUiCfg);
+    m_savedBaseline = collectSnapshotWithActiveProfile();
+    updateDirtyState();
     if (AppSettings::instance().exportConfigJson(savePath, ans == QMessageBox::Yes)) {
         QMessageBox::information(this, QStringLiteral("导出成功"), QStringLiteral("配置已备份至：\n%1").arg(savePath));
     } else {
@@ -1240,6 +1590,13 @@ void SettingsDialog::onImportBackup() {
         return;
     }
     applyConfigToUi(AppSettings::instance().config());
+    m_savedBaseline = collectSnapshotWithActiveProfile();
+    updateDirtyState();
+    emit settingsApplied(AppSettings::instance().config());
+    if (m_lblSaveStatus) {
+        m_lblSaveStatus->setText(QStringLiteral("✓ 导入的配置已保存并即时生效"));
+        m_lblSaveStatus->setStyleSheet(QStringLiteral("color: #2dd4bf; font-size: 12px; font-weight: 600;"));
+    }
     QMessageBox::information(this, QStringLiteral("导入成功"), QStringLiteral("配置已恢复并即时刷新到各设置页。"));
 }
 
@@ -1247,13 +1604,162 @@ void SettingsDialog::onResetAllDefaults() {
     const auto ans = QMessageBox::question(
         this,
         QStringLiteral("恢复出厂默认设置"),
-        QStringLiteral("确定要将所有常规参数、导出编码默认值与 AI 模板重置为出厂默认值吗？\n（已填写的云端 API Key 也将清空，建议先导出备份）"),
+        QStringLiteral("确定要将界面中的常规参数、导出编码默认值与 AI 模板重置为出厂默认值吗？\n（重置后可点击「保存设置」生效，或点击「取消」放弃重置）"),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
     if (ans != QMessageBox::Yes) return;
 
-    AppSettings::instance().resetToDefaults();
-    applyConfigToUi(AppSettings::instance().config());
+    AppConfig fresh;
+    const int cores = QThread::idealThreadCount();
+    fresh.maxConcurrency = std::clamp(cores > 0 ? cores / 2 : 2, 1, 4);
+    fresh.defaultOutputDir = QFileInfo(AppSettings::instance().config().defaultOutputDir).absolutePath();
+    if (fresh.defaultOutputDir.isEmpty()) {
+        fresh.defaultOutputDir = AppSettings::instance().config().defaultOutputDir;
+    }
+    fresh.aiProfiles = AppSettings::createDefaultAiProfiles();
+    fresh.activeAsrProfileId = QStringLiteral("builtin-whisper-cpp");
+    fresh.activeLlmProfileId = QStringLiteral("ollama-qwen25");
+
+    applyConfigToUi(fresh);
+    updateDirtyState();
+}
+
+void SettingsDialog::onApplySettings() {
+    saveEditorToCurrentProfile();
+    const AppConfig cfg = resultConfig();
+    AppSettings::instance().updateConfig(cfg);
+    m_savedBaseline = collectSnapshotWithActiveProfile();
+    emit settingsApplied(cfg);
+    updateDirtyState();
+    if (m_lblSaveStatus) {
+        m_lblSaveStatus->setText(
+            QStringLiteral("✓ 设置已保存至本机配置（%1），并已即时生效")
+                .arg(QDir::toNativeSeparators(AppSettings::dataDirectory())));
+        m_lblSaveStatus->setStyleSheet(QStringLiteral("color: #2dd4bf; font-size: 12px; font-weight: 600;"));
+    }
+}
+
+bool SettingsDialog::hasUnsavedChanges() const {
+    return !AppSettings::areSettingFieldsEqual(collectSnapshotWithActiveProfile(), m_savedBaseline);
+}
+
+AppConfig SettingsDialog::collectSnapshotWithActiveProfile() const {
+    AppConfig cfg = resultConfig();
+    if (m_currentProfileIdx >= 0 && m_currentProfileIdx < static_cast<int>(cfg.aiProfiles.size())) {
+        auto& p = cfg.aiProfiles[static_cast<std::size_t>(m_currentProfileIdx)];
+        const QString trimmedName = m_editProfName->text().trimmed();
+        if (!trimmedName.isEmpty()) {
+            p.name = trimmedName;
+        }
+        p.backend = static_cast<AiBackendKind>(m_comboProfBackend->currentData().toInt());
+        p.baseUrl = m_editProfBaseUrl->text().trimmed();
+        p.apiKey = m_editProfApiKey->text().trimmed();
+        p.secretKey = m_editProfSecretKey->text().trimmed();
+        p.modelName = m_editProfModel->text().trimmed();
+        p.localModelPath = m_editProfLocalPath->text().trimmed();
+        p.language = m_comboProfLang->currentData().toString();
+        if (p.backend == AiBackendKind::LocalWhisperCpp) {
+            cfg.whisperModelPath = p.localModelPath;
+            cfg.whisperLanguage = p.language;
+        }
+    }
+    return cfg;
+}
+
+void SettingsDialog::installDirtyWatchers() {
+    if (!m_tabs) return;
+    for (auto* w : m_tabs->findChildren<QSpinBox*>()) {
+        connect(w, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { updateDirtyState(); });
+    }
+    for (auto* w : m_tabs->findChildren<QDoubleSpinBox*>()) {
+        connect(w, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { updateDirtyState(); });
+    }
+    for (auto* w : m_tabs->findChildren<QCheckBox*>()) {
+        connect(w, &QCheckBox::toggled, this, [this](bool) { updateDirtyState(); });
+    }
+    for (auto* w : m_tabs->findChildren<QLineEdit*>()) {
+        connect(w, &QLineEdit::textChanged, this, [this](const QString&) { updateDirtyState(); });
+    }
+    for (auto* w : m_tabs->findChildren<QComboBox*>()) {
+        connect(w, &QComboBox::currentIndexChanged, this, [this](int) { updateDirtyState(); });
+    }
+    for (auto* w : m_tabs->findChildren<QFontComboBox*>()) {
+        connect(w, &QFontComboBox::currentFontChanged, this, [this](const QFont&) { updateDirtyState(); });
+    }
+}
+
+void SettingsDialog::updateDirtyState() {
+    if (m_suppressDirty || !m_btnApplySave || !m_btnCancelClose || !m_lblSaveStatus) {
+        return;
+    }
+    const bool dirty = hasUnsavedChanges();
+    m_hasUnsavedChanges = dirty;
+    m_btnApplySave->setEnabled(dirty);
+    m_btnApplySave->setText(dirty ? QStringLiteral("应用 *") : QStringLiteral("应用"));
+    if (m_btnSaveProfNow) {
+        m_btnSaveProfNow->setEnabled(dirty);
+        m_btnSaveProfNow->setText(dirty ? QStringLiteral("保存模型与密钥 *") : QStringLiteral("保存模型与密钥"));
+    }
+    m_btnCancelClose->setText(QStringLiteral("取消"));
+    if (dirty) {
+        m_lblSaveStatus->setText(
+            QStringLiteral("● 有未保存修改 — 请点「保存设置」或「取消」"));
+        m_lblSaveStatus->setStyleSheet(QStringLiteral("color: #f59e0b; font-size: 12px; font-weight: 600;"));
+    } else if (!m_lblSaveStatus->text().startsWith(QStringLiteral("✓"))) {
+        m_lblSaveStatus->setText(
+            QStringLiteral("配置未改动 · 修改后可点「保存设置」生效"));
+        m_lblSaveStatus->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 12px;"));
+    }
+}
+
+bool SettingsDialog::confirmDiscardOrSaveBeforeClose() {
+    if (!hasUnsavedChanges()) {
+        return true;
+    }
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(QStringLiteral("未保存的设置修改"));
+    box.setText(QStringLiteral("你在设置中修改了配置，尚未保存。离开前是否保存这些修改？"));
+    auto* btnSave = box.addButton(QStringLiteral("保存设置"), QMessageBox::AcceptRole);
+    auto* btnDiscard = box.addButton(QStringLiteral("放弃修改（取消）"), QMessageBox::DestructiveRole);
+    box.addButton(QStringLiteral("继续编辑"), QMessageBox::RejectRole);
+    box.setDefaultButton(btnSave);
+    box.exec();
+
+    if (box.clickedButton() == btnSave) {
+        saveEditorToCurrentProfile();
+        m_forceClosing = true;
+        QDialog::accept();
+        return false;
+    }
+    if (box.clickedButton() == btnDiscard) {
+        m_forceClosing = true;
+        return true;
+    }
+    return false;
+}
+
+void SettingsDialog::reject() {
+    if (m_forceClosing || !hasUnsavedChanges()) {
+        QDialog::reject();
+        return;
+    }
+    if (confirmDiscardOrSaveBeforeClose()) {
+        QDialog::reject();
+    }
+}
+
+void SettingsDialog::closeEvent(QCloseEvent* event) {
+    if (m_forceClosing || !hasUnsavedChanges()) {
+        QDialog::closeEvent(event);
+        return;
+    }
+    const bool discard = confirmDiscardOrSaveBeforeClose();
+    if (discard || m_forceClosing) {
+        event->accept();
+    } else {
+        event->ignore();
+    }
 }
 
 void SettingsDialog::onShowLogs() {
@@ -1264,7 +1770,7 @@ void SettingsDialog::onShowLogs() {
     auto* layout = new QVBoxLayout(&dlg);
     auto* textEdit = new QPlainTextEdit(&dlg);
     textEdit->setReadOnly(true);
-    textEdit->setStyleSheet(QStringLiteral("font-family: Consolas, monospace; font-size: 12px; background-color: #0f1319;"));
+    textEdit->setStyleSheet(QStringLiteral("font-family: Consolas, monospace; font-size: 12px;"));
     textEdit->setPlainText(AppLogger::instance().readRecentLogs(500));
     layout->addWidget(textEdit, 1);
 
@@ -1285,8 +1791,32 @@ void SettingsDialog::onShowLogs() {
     dlg.exec();
 }
 
+void SettingsDialog::onExportDiagnostics() {
+    const QString defaultZip = QDir(AppSettings::dataDirectory())
+                                   .filePath(QStringLiteral("multimedia_workbench_diagnostics.zip"));
+    const QString savePath = QFileDialog::getSaveFileName(
+        this,
+        QStringLiteral("导出诊断报告包（已自动脱敏密钥）"),
+        defaultZip,
+        QStringLiteral("诊断压缩包 (*.zip);;纯文本报告 (*.txt)"));
+    if (savePath.isEmpty()) {
+        return;
+    }
+
+    QString err;
+    if (CrashReporter::createDiagnosticBundle(savePath, &err)) {
+        QMessageBox::information(this, QStringLiteral("导出成功"),
+                                 QStringLiteral("诊断包已生成（已移除全部 API 密钥）：\n%1").arg(savePath));
+    } else {
+        QMessageBox::warning(this, QStringLiteral("导出失败"), err);
+    }
+}
+
 AppConfig SettingsDialog::resultConfig() const {
     AppConfig cfg = AppSettings::instance().config();
+    if (m_comboUiTheme) {
+        cfg.uiTheme = static_cast<UiTheme>(m_comboUiTheme->currentData().toInt());
+    }
     cfg.maxConcurrency = m_spinConcurrency->value();
     cfg.seekStepSec = m_spinSeekStepSec->value();
     cfg.silenceThresholdDb = m_spinSilenceDb->value();
@@ -1314,9 +1844,34 @@ AppConfig SettingsDialog::resultConfig() const {
     cfg.defaultAudioBitrateKbps = m_comboDefaultBitrate->currentData().toInt();
     cfg.defaultVideoQuality =
         static_cast<VideoQualityPreset>(m_comboDefaultVideoQuality->currentData().toInt());
+    cfg.defaultVideoEncoder =
+        static_cast<VideoEncoderBackend>(m_comboDefaultVideoEncoder->currentData().toInt());
     cfg.defaultConflictStrategy =
         static_cast<ConflictStrategy>(m_comboDefaultConflict->currentData().toInt());
     cfg.defaultBurnStyle = collectSubtitleStyleFromUi();
+
+    if (m_comboShortcutPreset) {
+        cfg.shortcutPreset = static_cast<ShortcutPreset>(m_comboShortcutPreset->currentData().toInt());
+    }
+    if (m_spinAutosaveMin) cfg.autosaveIntervalMin = m_spinAutosaveMin->value();
+    if (m_checkAutoRestoreProject) cfg.autoRestoreLastProject = m_checkAutoRestoreProject->isChecked();
+    if (m_checkBeepOnQueueDone) cfg.beepOnQueueFinished = m_checkBeepOnQueueDone->isChecked();
+    if (m_checkOpenFolderOnQueueDone) cfg.openFolderOnQueueFinished = m_checkOpenFolderOnQueueDone->isChecked();
+    if (m_editNameTemplate) {
+        const QString tpl = m_editNameTemplate->text().trimmed();
+        cfg.outputNameTemplate = tpl.isEmpty() ? QStringLiteral("{name}") : tpl;
+    }
+    if (m_comboArchiveMode) {
+        cfg.outputArchiveMode = static_cast<OutputArchiveMode>(m_comboArchiveMode->currentData().toInt());
+        cfg.organizeOutputByMediaKind = (cfg.outputArchiveMode == OutputArchiveMode::ByMediaKind);
+    }
+    if (m_editDirAudio) cfg.outputDirAudio = m_editDirAudio->text().trimmed();
+    if (m_editDirVideoEdit) cfg.outputDirVideoEdit = m_editDirVideoEdit->text().trimmed();
+    if (m_editDirSubtitleBurn) cfg.outputDirSubtitleBurn = m_editDirSubtitleBurn->text().trimmed();
+    if (m_editDirConcat) cfg.outputDirConcat = m_editDirConcat->text().trimmed();
+    if (m_editDirSplice) cfg.outputDirSplice = m_editDirSplice->text().trimmed();
+    if (m_editCustomFfmpeg) cfg.customFfmpegPath = m_editCustomFfmpeg->text().trimmed();
+    if (m_spinLogRetentionDays) cfg.logRetentionDays = m_spinLogRetentionDays->value();
 
     for (const auto& p : cfg.aiProfiles) {
         if (p.backend == AiBackendKind::LocalWhisperCpp) {
@@ -1388,6 +1943,93 @@ void SettingsDialog::refreshDeliveryPreview() {
     if (auto* preview = static_cast<SubtitleStylePreviewWidget*>(m_subPreviewWidget)) {
         preview->setStyleData(collectSubtitleStyleFromUi());
     }
+    updateDirtyState();
+}
+
+void SettingsDialog::refreshShortcutPresetPreview() {
+    if (!m_lblShortcutSummary || !m_comboShortcutPreset) return;
+    const auto preset = static_cast<ShortcutPreset>(m_comboShortcutPreset->currentData().toInt());
+    if (preset == ShortcutPreset::CapCutStyle) {
+        m_lblShortcutSummary->setText(QStringLiteral(
+            "剪映专业版习惯：Space 播放/暂停  |  Ctrl+B 红线处分割  |  Shift+B 按选区切分  |  Q 裁剪保留  |  Del 删除\n"
+            "I / O 设起止点  |  L 选区循环  |  Ctrl+G 合并保留片段  |  Ctrl+Z / Ctrl+Y 撤销重做  |  Ctrl+Shift+B 显隐左侧媒体库"));
+    } else if (preset == ShortcutPreset::PremiereStyle) {
+        m_lblShortcutSummary->setText(QStringLiteral(
+            "Premiere Pro 习惯：Space 播放/暂停  |  Ctrl+K 红线处分割  |  Shift+K 按选区切分  |  C 裁剪保留  |  Del 删除\n"
+            "I / O 设起止点  |  Ctrl+Shift+L 选区循环  |  Ctrl+M 合并保留片段  |  Ctrl+Z / Ctrl+Y 撤销重做  |  , / . 逐帧步进"));
+    } else {
+        m_lblShortcutSummary->setText(QStringLiteral(
+            "默认工作台方案：Space 播放/暂停  |  S 红线处分割  |  X 按选区切分  |  C 裁剪保留  |  Del 删除\n"
+            "I / O 设起止点  |  L 选区循环  |  Ctrl+M 合并保留片段  |  Ctrl+Z / Ctrl+Y 撤销重做  |  , / . 逐帧步进"));
+    }
+}
+
+void SettingsDialog::refreshNamingTemplatePreview() {
+    if (!m_lblNameTemplatePreview || !m_editNameTemplate) return;
+    const QString tpl = m_editNameTemplate->text().trimmed();
+    const auto mode = m_comboArchiveMode
+                          ? static_cast<OutputArchiveMode>(m_comboArchiveMode->currentData().toInt())
+                          : OutputArchiveMode::Flat;
+    const QString sampleAudio = TranscodeQueueManager::formatOutputBaseName(
+        QStringLiteral("产品发布会演讲"), QString(), QStringLiteral("mp3"), tpl);
+    const QString sampleSub = TranscodeQueueManager::formatOutputBaseName(
+        QStringLiteral("产品发布会演讲"), QStringLiteral("_sub"), QStringLiteral("mp4"), tpl);
+    const QString sampleConcat = TranscodeQueueManager::formatOutputBaseName(
+        QStringLiteral("产品发布会演讲"), QStringLiteral("_concat"), QStringLiteral("mp4"), tpl);
+
+    auto dirPrefixFor = [&](ExportMode em, const QString& customPath) -> QString {
+        if (mode == OutputArchiveMode::ByMediaKind) {
+            return (em == ExportMode::AudioOnly) ? QStringLiteral("Audio/") : QStringLiteral("Video/");
+        }
+        if (mode == OutputArchiveMode::ByExportType) {
+            return TranscodeQueueManager::exportTypeSubfolderName(em) + QLatin1Char('/');
+        }
+        if (mode == OutputArchiveMode::CustomPerExportType && !customPath.trimmed().isEmpty()) {
+            return QDir::fromNativeSeparators(customPath.trimmed()) + QLatin1Char('/');
+        }
+        return QStringLiteral("<默认目录>/");
+    };
+
+    m_lblNameTemplatePreview->setText(QStringLiteral(
+        "视频转音频：%1%2.mp3\n"
+        "硬字幕烧录：%3%4.mp4\n"
+        "时间轴拼合：%5%6.mp4")
+        .arg(dirPrefixFor(ExportMode::AudioOnly, m_editDirAudio ? m_editDirAudio->text() : QString()),
+             sampleAudio,
+             dirPrefixFor(ExportMode::VideoBurnSubtitles, m_editDirSubtitleBurn ? m_editDirSubtitleBurn->text() : QString()),
+             sampleSub,
+             dirPrefixFor(ExportMode::ConcatKeepVideo, m_editDirConcat ? m_editDirConcat->text() : QString()),
+             sampleConcat));
+}
+
+void SettingsDialog::refreshHardwareEnvMatrix(bool probeHardware) {
+    if (!m_lblEnvMatrix) return;
+    const QString ffExe = TranscodeQueueManager::findFfmpegExecutable();
+    const auto encoders = TranscodeQueueManager::detectAvailableVideoEncoders(probeHardware);
+    auto hasEnc = [&encoders](VideoEncoderBackend b) {
+        return std::find(encoders.begin(), encoders.end(), b) != encoders.end();
+    };
+    auto mark = [&](VideoEncoderBackend b, const QString& label) {
+        return QStringLiteral("%1 %2").arg(hasEnc(b) ? QStringLiteral("✓") : QStringLiteral("✗"), label);
+    };
+    const QString modeText = probeHardware
+        ? QStringLiteral("已完成 1 帧真实 GPU 编码器硬件探针检测")
+        : QStringLiteral("静态枚举结果（点击下方按钮可执行本机 GPU 实测探针）");
+    m_lblEnvMatrix->setText(QStringLiteral(
+        "当前 FFmpeg：%1\n"
+        "检测模式：%2\n"
+        "H.264：%3   %4   %5   %6\n"
+        "H.265：%7   %8   %9   %10")
+        .arg(QDir::toNativeSeparators(ffExe),
+             modeText,
+             mark(VideoEncoderBackend::SoftwareX264, QStringLiteral("libx264")),
+             mark(VideoEncoderBackend::NvencH264, QStringLiteral("NVENC")),
+             mark(VideoEncoderBackend::QsvH264, QStringLiteral("Intel QSV")),
+             mark(VideoEncoderBackend::AmfH264, QStringLiteral("AMD AMF")),
+             mark(VideoEncoderBackend::SoftwareX265, QStringLiteral("libx265")),
+             mark(VideoEncoderBackend::NvencHevc, QStringLiteral("HEVC NVENC")),
+             mark(VideoEncoderBackend::QsvHevc, QStringLiteral("HEVC QSV")),
+             mark(VideoEncoderBackend::AmfHevc, QStringLiteral("HEVC AMF"))));
 }
 
 } // namespace mm
