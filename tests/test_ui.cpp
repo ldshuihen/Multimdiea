@@ -1,17 +1,24 @@
 #include "core/AppSettings.hpp"
 #include "core/MediaTypes.hpp"
+#include "core/WaveformCache.hpp"
 #include "ui/CollapsibleSection.hpp"
 #include "ui/ExportPanel.hpp"
 #include "ui/MediaQueuePanel.hpp"
+#include "ui/SettingsDialog.hpp"
 #include "ui/SpectrumWidget.hpp"
 #include "ui/SubtitleDialog.hpp"
 #include "ui/ThemePalette.hpp"
 #include "ui/ToastOverlay.hpp"
+#include "ui/VideoMergeDialog.hpp"
 #include "ui/WaveformWidget.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QImage>
+#include <QLabel>
+#include <QListWidget>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QtTest/QtTest>
 #include <cmath>
 
@@ -320,6 +327,207 @@ private slots:
         const auto emittedStyle = qvariant_cast<mm::SubtitleBurnStyle>(styleSpy.takeFirst().at(0));
         QCOMPARE(emittedStyle.primaryColorHex, QStringLiteral("#FACC15"));
         QCOMPARE(emittedStyle.fontSize, 24);
+    }
+
+    void testMultiVideoMergeDialogAndMediaPanelButton() {
+        MediaQueuePanel panel;
+        panel.resize(300, 620);
+        panel.show();
+
+        QPushButton* mergeBtn = nullptr;
+        for (QPushButton* b : panel.findChildren<QPushButton*>()) {
+            if (b->text().contains(QStringLiteral("合并视频"))) {
+                mergeBtn = b;
+                break;
+            }
+        }
+        QVERIFY(mergeBtn != nullptr);
+        QVERIFY(!mergeBtn->isEnabled());
+
+        MediaAsset v1;
+        v1.id = QStringLiteral("mv_1");
+        v1.filePath = QStringLiteral("E:/demo/part1.mp4");
+        v1.fileName = QStringLiteral("part1.mp4");
+        v1.kind = MediaKind::Video;
+        v1.hasAudio = true;
+        v1.durationSec = 10.0;
+        v1.videoTrack = VideoTrackInfo{0, QStringLiteral("h264"), 1920, 1080, 30.0, 4000000};
+
+        MediaAsset v2 = v1;
+        v2.id = QStringLiteral("mv_2");
+        v2.filePath = QStringLiteral("E:/demo/part2.mp4");
+        v2.fileName = QStringLiteral("part2.mp4");
+        v2.durationSec = 20.0;
+        v2.videoTrack = VideoTrackInfo{0, QStringLiteral("h264"), 1280, 720, 24.0, 2000000};
+
+        panel.addOrSelectAsset(v1, false);
+        QVERIFY(!mergeBtn->isEnabled());
+
+        panel.addOrSelectAsset(v2, true);
+        QVERIFY(mergeBtn->isEnabled());
+        QCOMPARE(panel.libraryVideos().size(), std::size_t(2));
+
+        QSignalSpy mergeSpy(&panel, &MediaQueuePanel::mergeVideosRequested);
+        mergeBtn->click();
+        QCOMPARE(mergeSpy.count(), 1);
+        const auto emittedVids = qvariant_cast<std::vector<mm::MediaAsset>>(mergeSpy.takeFirst().at(0));
+        QCOMPARE(emittedVids.size(), std::size_t(2));
+
+        VideoMergeDialog dlg({v1, v2}, {v1, v2});
+        dlg.show();
+
+        QPushButton* btnReverse = nullptr;
+        QPushButton* btnExport = nullptr;
+        for (QPushButton* b : dlg.findChildren<QPushButton*>()) {
+            if (b->text().contains(QStringLiteral("倒序排列"))) btnReverse = b;
+            else if (b->text().contains(QStringLiteral("立即合并导出"))) btnExport = b;
+        }
+        QVERIFY(btnReverse && btnExport);
+        QVERIFY(btnExport->isEnabled());
+
+        btnReverse->click();
+        const auto combos = dlg.findChildren<QComboBox*>();
+        QVERIFY(combos.size() >= 2);
+        combos[0]->setCurrentIndex(1); // 1920x1080
+        combos[1]->setCurrentIndex(3); // 60 fps
+
+        const TranscodePreset preset = dlg.buildMergePreset();
+        QCOMPARE(preset.exportMode, ExportMode::SpliceFilesVideo);
+        QCOMPARE(preset.spliceSources.size(), std::size_t(2));
+        QCOMPARE(preset.spliceSources[0].displayName, QStringLiteral("part2.mp4"));
+        QCOMPARE(preset.spliceSources[1].displayName, QStringLiteral("part1.mp4"));
+        QCOMPARE(preset.targetVideoWidth, 1920);
+        QCOMPARE(preset.targetVideoHeight, 1080);
+        QCOMPARE(preset.targetVideoFps, 60);
+    }
+
+    void testSettingsDialogSidebarNavigation() {
+        WaveformCache cache;
+        SettingsDialog dlg(cache, nullptr, 1);
+        auto* nav = dlg.findChild<QListWidget*>(QStringLiteral("settingsNavList"));
+        auto* pages = dlg.findChild<QStackedWidget*>();
+        auto* titleLbl = dlg.findChild<QLabel*>(QStringLiteral("settingsPageTitle"));
+        QVERIFY(nav && pages && titleLbl);
+        QCOMPARE(nav->count(), 6);
+        QCOMPARE(pages->count(), 6);
+        QCOMPARE(nav->currentRow(), 1);
+        QCOMPARE(pages->currentIndex(), 1);
+        QCOMPARE(nav->item(1)->text(), QStringLiteral("AI 大模型"));
+        QCOMPARE(titleLbl->text(), QStringLiteral("AI 语音识别与文本大模型"));
+        QVERIFY(!dlg.hasUnsavedChanges());
+
+        nav->setCurrentRow(4);
+        QCOMPARE(pages->currentIndex(), 4);
+        QCOMPARE(nav->item(4)->text(), QStringLiteral("命名与归档"));
+        QCOMPARE(titleLbl->text(), QStringLiteral("输出命名模板、分目录归档与自动保存"));
+
+        const auto checks = dlg.findChildren<QCheckBox*>();
+        QVERIFY(!checks.isEmpty());
+        checks.first()->setChecked(!checks.first()->isChecked());
+        QVERIFY(dlg.hasUnsavedChanges());
+
+        // Verify newly added extended settings controls exist and propagate into resultConfig()
+        const bool wantPitch = AppSettings::instance().config().playbackPitchCorrection;
+        QCheckBox* pitchChk = nullptr;
+        QCheckBox* companionSrtChk = nullptr;
+        QCheckBox* confirmDelChk = nullptr;
+        QLineEdit* glossaryEdit = nullptr;
+        for (QCheckBox* c : checks) {
+            if (c->text().contains(QStringLiteral("保持人声原调"))) pitchChk = c;
+            else if (c->text().contains(QStringLiteral("伴随字幕"))) companionSrtChk = c;
+            else if (c->text().contains(QStringLiteral("二次确认"))) confirmDelChk = c;
+        }
+        for (QLineEdit* le : dlg.findChildren<QLineEdit*>()) {
+            if (le->placeholderText().contains(QStringLiteral("专有名词"))) glossaryEdit = le;
+        }
+        QVERIFY(pitchChk && companionSrtChk && confirmDelChk && glossaryEdit);
+        pitchChk->setChecked(!wantPitch);
+        companionSrtChk->setChecked(true);
+        confirmDelChk->setChecked(true);
+        glossaryEdit->setText(QStringLiteral("Antigravity, Codec"));
+
+        const AppConfig resCfg = dlg.resultConfig();
+        QCOMPARE(resCfg.playbackPitchCorrection, !wantPitch);
+        QCOMPARE(resCfg.exportCompanionSrt, true);
+        QCOMPARE(resCfg.confirmDeleteSegment, true);
+        QCOMPARE(resCfg.aiGlossaryPrompt, QStringLiteral("Antigravity, Codec"));
+    }
+
+    void testAudioMergeDialogAndMediaPanelButton() {
+        MediaQueuePanel panel;
+        panel.resize(300, 620);
+        panel.show();
+
+        QPushButton* mergeAudBtn = nullptr;
+        for (QPushButton* b : panel.findChildren<QPushButton*>()) {
+            if (b->text().contains(QStringLiteral("合并音频"))) {
+                mergeAudBtn = b;
+                break;
+            }
+        }
+        QVERIFY(mergeAudBtn != nullptr);
+        QVERIFY(!mergeAudBtn->isEnabled());
+
+        MediaAsset a1;
+        a1.id = QStringLiteral("ma_1");
+        a1.filePath = QStringLiteral("E:/demo/bgm1.mp3");
+        a1.fileName = QStringLiteral("bgm1.mp3");
+        a1.kind = MediaKind::Audio;
+        a1.hasAudio = true;
+        a1.durationSec = 12.0;
+        a1.audioTracks.push_back(AudioTrackInfo{0, 0, QStringLiteral("mp3"), 44100, 2, QStringLiteral("stereo"), 320000});
+
+        MediaAsset a2 = a1;
+        a2.id = QStringLiteral("ma_2");
+        a2.filePath = QStringLiteral("E:/demo/bgm2.wav");
+        a2.fileName = QStringLiteral("bgm2.wav");
+        a2.durationSec = 18.0;
+        a2.audioTracks[0] = AudioTrackInfo{0, 0, QStringLiteral("pcm_s16le"), 48000, 2, QStringLiteral("stereo"), 1536000};
+
+        panel.addOrSelectAsset(a1, false);
+        QVERIFY(!mergeAudBtn->isEnabled());
+
+        panel.addOrSelectAsset(a2, true);
+        QVERIFY(mergeAudBtn->isEnabled());
+        QCOMPARE(panel.libraryAudios().size(), std::size_t(2));
+
+        QSignalSpy audSpy(&panel, &MediaQueuePanel::mergeAudiosRequested);
+        mergeAudBtn->click();
+        QCOMPARE(audSpy.count(), 1);
+        const auto emitted = qvariant_cast<std::vector<mm::MediaAsset>>(audSpy.takeFirst().at(0));
+        QCOMPARE(emitted.size(), std::size_t(2));
+
+        VideoMergeDialog dlg({a1, a2}, {a1, a2}, {}, nullptr, VideoMergeDialog::MergeKind::Audio);
+        dlg.show();
+
+        QPushButton* btnReverse = nullptr;
+        QPushButton* btnExport = nullptr;
+        for (QPushButton* b : dlg.findChildren<QPushButton*>()) {
+            if (b->text().contains(QStringLiteral("倒序排列"))) btnReverse = b;
+            else if (b->text().contains(QStringLiteral("立即合并导出"))) btnExport = b;
+        }
+        QVERIFY(btnReverse && btnExport);
+        QVERIFY(btnExport->isEnabled());
+        btnReverse->click();
+
+        const auto combos = dlg.findChildren<QComboBox*>();
+        QVERIFY(combos.size() >= 3);
+        const int flacIdx = combos[0]->findData(static_cast<int>(AudioOutputFormat::FLAC));
+        QVERIFY(flacIdx >= 0);
+        combos[0]->setCurrentIndex(flacIdx);
+        combos[2]->setCurrentIndex(1); // 48000 Hz
+        const auto spins = dlg.findChildren<QDoubleSpinBox*>();
+        QVERIFY(!spins.isEmpty());
+        spins.first()->setValue(0.75);
+
+        const TranscodePreset preset = dlg.buildMergePreset();
+        QCOMPARE(preset.exportMode, ExportMode::SpliceFilesAudio);
+        QCOMPARE(preset.format, AudioOutputFormat::FLAC);
+        QCOMPARE(preset.sampleRate, std::optional<int>(48000));
+        QCOMPARE(preset.segmentCrossfadeSec, 0.75);
+        QCOMPARE(preset.spliceSources.size(), std::size_t(2));
+        QCOMPARE(preset.spliceSources[0].displayName, QStringLiteral("bgm2.wav"));
+        QCOMPARE(preset.spliceSources[1].displayName, QStringLiteral("bgm1.mp3"));
     }
 };
 

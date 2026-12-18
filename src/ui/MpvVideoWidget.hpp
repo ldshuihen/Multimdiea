@@ -19,7 +19,7 @@ public:
 
     void shutdown();
 
-    void loadFile(const QString& filePath, bool enableVideo);
+    void loadFile(const QString& filePath, bool enableVideo, bool autoPlay = true);
     void stop();
     void play();
     void pause();
@@ -35,6 +35,7 @@ public:
     void setAudioTrackIndex(int zeroBasedAudioIndex);
     void addExternalAudioAndSelect(const QString& audioPath);
     void setHardwareDecoding(bool enabled);
+    void setPitchCorrection(bool enabled);
     void setLoopRegion(bool enabled, double startSec, double endSec);
     void setLiveAudioFilter(const QString& lavfiChain);
     void setExternalSubtitleFile(const QString& subPath);

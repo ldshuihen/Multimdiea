@@ -33,27 +33,45 @@ struct AppConfig {
     LoudnessStandard defaultLoudnessStandard = LoudnessStandard::PodcastOrWebMinus16;
     VideoQualityPreset defaultVideoQuality = VideoQualityPreset::Balanced;
     VideoEncoderBackend defaultVideoEncoder = VideoEncoderBackend::Auto;
+    bool defaultTwoPassLoudnorm = true;
+    int customVideoCrf = 0;   // 0 = follow VideoQualityPreset
+    int ffmpegMaxThreads = 0; // 0 = auto
+    bool exportCompanionSrt = false;
     SubtitleBurnStyle defaultBurnStyle;
 
     // Playback, timeline, silence & subtitle UX defaults
     UiTheme uiTheme = UiTheme::DarkObsidian;
     bool realtimeSpectrumEnabled = true;
+    bool playbackPitchCorrection = true;
+    bool autoPlayOnLoad = true;
+    bool autoLoadCompanionSubtitle = true;
+    QString snapshotFormat = QStringLiteral("png");
+    bool snapshotSilentSave = false;
+    QString snapshotDir;
     int seekStepSec = 5;
     double silenceThresholdDb = -35.0;
     double silenceMinDurationSec = 0.6;
     bool autoApplySubtitlesToVideo = true;
 
-    // AI service network & proxy settings
+    // AI service network, proxy & subtitle policy settings
     int aiRequestTimeoutSec = 120;
     NetworkProxyMode networkProxyMode = NetworkProxyMode::System;
     QString customProxyUrl;
+    QString aiTranslateTargetLang = QStringLiteral("英文");
+    int asrChunkDurationSec = 18;
+    int subtitleMaxLineChars = 0;
+    double subtitleMaxSegDurationSec = 0.0;
+    QString aiGlossaryPrompt;
 
-    // Tab 4: Shortcuts, project automation, naming & engine environment
+    // Categories 4 & 5: Shortcuts, project automation, naming, safety & environment
     ShortcutPreset shortcutPreset = ShortcutPreset::DefaultWorkbench;
     int autosaveIntervalMin = 3; // 0 = disabled, 1..30 min
     bool autoRestoreLastProject = false;
     bool beepOnQueueFinished = true;
     bool openFolderOnQueueFinished = false;
+    bool confirmDeleteSegment = false;
+    bool keepSelectionAfterExport = true;
+    int recentFilesLimit = 15;
     QString outputNameTemplate = QStringLiteral("{name}");
     bool organizeOutputByMediaKind = false;
     OutputArchiveMode outputArchiveMode = OutputArchiveMode::Flat;

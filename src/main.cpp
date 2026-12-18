@@ -24,7 +24,7 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("MultimediaWorkbench"));
-    app.setApplicationVersion(QStringLiteral("3.4.0"));
+    app.setApplicationVersion(QStringLiteral("3.5.0"));
     app.setApplicationDisplayName(QStringLiteral("本地多媒体工作台"));
     app.setOrganizationName(QStringLiteral("MultimediaWorkbench"));
 

@@ -75,6 +75,8 @@ private slots:
     void onClipRegionChanged(const mm::ClipRegion& region);
     void onExportCurrentRequested();
     void onQuickVideoToAudio();
+    void onMergeVideosRequested(const std::vector<mm::MediaAsset>& preferredVideos = {});
+    void onMergeAudiosRequested(const std::vector<mm::MediaAsset>& preferredAudios = {});
     void onEnqueueCurrentRequested();
     void onBatchEnqueueRequested(const std::vector<mm::MediaAsset>& assets);
     void onExportAllMarkersRequested();
@@ -150,6 +152,8 @@ private:
                                    const QString& statusPrefix = {});
     void activateAsset(const MediaAsset& asset);
     void enqueueAssets(const std::vector<MediaAsset>& assets, bool switchToQueue, bool isSingleImmediate = false);
+    void enqueueSplicePreset(const TranscodePreset& preset, bool isSingleImmediate, bool forceAutoLoadToLibrary = false);
+    void runMergeWorkflow(bool audioMerge, const std::vector<MediaAsset>& preferredItems);
     void updateTransportLabels();
     void updateTimelineZoomHud();
     void updatePlaybackButtonsState();
@@ -198,6 +202,7 @@ private:
     };
     QHash<QString, PendingMergeReload> m_pendingMergeReloads;
     QSet<QString> m_singleImmediateTaskIds;
+    QSet<QString> m_forceAutoLoadTaskIds;
     int m_auditionSegIndex = 0;
     QElapsedTimer m_auditionSeekGuard;
 
@@ -262,6 +267,8 @@ private:
     QPushButton* m_btnSubtitle = nullptr;
     QPushButton* m_btnSettings = nullptr;
     QPushButton* m_btnTopVideoToAudio = nullptr;
+    QPushButton* m_btnTopMergeVideos = nullptr;
+    QPushButton* m_btnTopMergeAudios = nullptr;
     QPushButton* m_btnThemeToggle = nullptr;
     QWidget* m_globalQueueWidget = nullptr;
     QPushButton* m_btnGlobalQueueStatus = nullptr;

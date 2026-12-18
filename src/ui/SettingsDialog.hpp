@@ -16,7 +16,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <vector>
 
 namespace mm {
@@ -32,6 +32,7 @@ public:
 
 signals:
     void cacheCleared();
+    void recentFilesCleared();
     void settingsApplied(const mm::AppConfig& config);
 
 protected:
@@ -71,9 +72,21 @@ private:
     void installDirtyWatchers();
     void updateDirtyState();
     bool confirmDiscardOrSaveBeforeClose();
+    void refreshSidebarVisuals(int activeRow);
+
+    struct CategoryMeta {
+        QString navTitle;
+        QString pageTitle;
+        QString pageDesc;
+        int iconKind = 0;
+    };
 
     const WaveformCache& m_cache;
-    QTabWidget* m_tabs = nullptr;
+    QListWidget* m_navList = nullptr;
+    QStackedWidget* m_pages = nullptr;
+    QLabel* m_lblPageTitle = nullptr;
+    QLabel* m_lblPageDesc = nullptr;
+    std::vector<CategoryMeta> m_categories;
     QLabel* m_lblSaveStatus = nullptr;
     QPushButton* m_btnApplySave = nullptr;
     QPushButton* m_btnSaveProfNow = nullptr;
@@ -89,15 +102,22 @@ private:
     QDoubleSpinBox* m_spinSilenceDb = nullptr;
     QDoubleSpinBox* m_spinSilenceMinDur = nullptr;
     QCheckBox* m_checkHwdec = nullptr;
+    QCheckBox* m_checkPitchCorrection = nullptr;
+    QCheckBox* m_checkAutoPlayOnLoad = nullptr;
+    QCheckBox* m_checkDefaultSpectrum = nullptr;
     QCheckBox* m_checkStereoWave = nullptr;
     QCheckBox* m_checkZeroSnap = nullptr;
     QCheckBox* m_checkAutoAddExported = nullptr;
     QCheckBox* m_checkAutoSelectSingleExported = nullptr;
+    QCheckBox* m_checkAutoLoadCompanionSub = nullptr;
     QSpinBox* m_spinCacheLimitMb = nullptr;
     QLabel* m_lblCacheUsage = nullptr;
     QLabel* m_lblTempUsage = nullptr;
     QLineEdit* m_editDefaultOutDir = nullptr;
     QCheckBox* m_checkExportToSourceDir = nullptr;
+    QComboBox* m_comboSnapshotFormat = nullptr;
+    QCheckBox* m_checkSnapshotSilentSave = nullptr;
+    QLineEdit* m_editSnapshotDir = nullptr;
 
     // AI Model Profile Manager
     std::vector<AiModelProfile> m_profiles;
@@ -131,14 +151,23 @@ private:
     QPushButton* m_btnDownloadModel = nullptr;
     QProgressBar* m_dlProgress = nullptr;
     QLabel* m_lblDlStatus = nullptr;
+    QComboBox* m_comboDefaultTargetLang = nullptr;
+    QSpinBox* m_spinAsrChunkSec = nullptr;
+    QSpinBox* m_spinSubMaxChars = nullptr;
+    QDoubleSpinBox* m_spinSubMaxDur = nullptr;
+    QLineEdit* m_editAiGlossary = nullptr;
 
-    // Delivery Standards & Subtitle Burn-in Tab (Tab 3)
+    // Delivery Standards & Subtitle Burn-in Categories (2 & 3)
     QComboBox* m_comboDefaultLoudness = nullptr;
     QComboBox* m_comboDefaultFormat = nullptr;
     QComboBox* m_comboDefaultBitrate = nullptr;
     QComboBox* m_comboDefaultVideoQuality = nullptr;
     QComboBox* m_comboDefaultVideoEncoder = nullptr;
     QComboBox* m_comboDefaultConflict = nullptr;
+    QCheckBox* m_checkDefaultTwoPassLoudnorm = nullptr;
+    QSpinBox* m_spinCustomVideoCrf = nullptr;
+    QSpinBox* m_spinFfmpegMaxThreads = nullptr;
+    QCheckBox* m_checkExportCompanionSrt = nullptr;
     QLabel* m_lblLoudnessSpec = nullptr;
     QFontComboBox* m_comboSubFont = nullptr;
     QSpinBox* m_spinSubFontSize = nullptr;
@@ -166,6 +195,10 @@ private:
     QCheckBox* m_checkAutoRestoreProject = nullptr;
     QCheckBox* m_checkBeepOnQueueDone = nullptr;
     QCheckBox* m_checkOpenFolderOnQueueDone = nullptr;
+    QCheckBox* m_checkConfirmDeleteSeg = nullptr;
+    QCheckBox* m_checkKeepSelAfterExport = nullptr;
+    QSpinBox* m_spinRecentLimit = nullptr;
+    QPushButton* m_btnClearRecentNow = nullptr;
     QLineEdit* m_editNameTemplate = nullptr;
     QLabel* m_lblNameTemplatePreview = nullptr;
     QComboBox* m_comboArchiveMode = nullptr;

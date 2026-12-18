@@ -57,29 +57,29 @@ public:
     void showToast(const QString& message, ToastLevel level = ToastLevel::Info, int durationMs = 3600) {
         if (message.trimmed().isEmpty()) return;
         const bool light = mm::theme::isLight();
-        QString accent = light ? QStringLiteral("#0284c7") : QStringLiteral("#38bdf8");
-        QString border = light ? QStringLiteral("#7dd3fc") : QStringLiteral("#0284c7");
+        QString accent = light ? QStringLiteral("#1E5FAF") : QStringLiteral("#4D93F8");
+        QString border = light ? QStringLiteral("#B6CEF0") : QStringLiteral("#26487D");
         switch (level) {
         case ToastLevel::Success:
-            accent = light ? QStringLiteral("#0d9488") : QStringLiteral("#2dd4bf");
-            border = light ? QStringLiteral("#5eead4") : QStringLiteral("#0f766e");
+            accent = light ? QStringLiteral("#125C4D") : QStringLiteral("#3FB984");
+            border = light ? QStringLiteral("#82BEAE") : QStringLiteral("#24725E");
             break;
         case ToastLevel::Warning:
-            accent = light ? QStringLiteral("#d97706") : QStringLiteral("#fbbf24");
-            border = light ? QStringLiteral("#fcd34d") : QStringLiteral("#b45309");
+            accent = light ? QStringLiteral("#B45309") : QStringLiteral("#F59E0B");
+            border = light ? QStringLiteral("#E7B874") : QStringLiteral("#925E12");
             break;
         case ToastLevel::Error:
-            accent = light ? QStringLiteral("#dc2626") : QStringLiteral("#f87171");
-            border = light ? QStringLiteral("#fca5a5") : QStringLiteral("#b91c1c");
+            accent = light ? QStringLiteral("#B42318") : QStringLiteral("#F28B82");
+            border = light ? QStringLiteral("#E5ABA7") : QStringLiteral("#8F2D33");
             break;
         case ToastLevel::Info:
         default:
             break;
         }
-        const QString bg = light ? QStringLiteral("rgba(255, 255, 255, 248)")
-                                 : QStringLiteral("rgba(15, 23, 42, 242)");
-        const QString fg = light ? QStringLiteral("#0f172a") : QStringLiteral("#f8fafc");
-        const QString closeCol = light ? QStringLiteral("#64748b") : QStringLiteral("#94a3b8");
+        const QString bg = light ? QStringLiteral("rgba(247, 246, 242, 248)")
+                                 : QStringLiteral("rgba(23, 26, 32, 245)");
+        const QString fg = light ? QStringLiteral("#1F2329") : QStringLiteral("#EAECEF");
+        const QString closeCol = light ? QStringLiteral("#6A707C") : QStringLiteral("#9BA3B4");
         setStyleSheet(QStringLiteral(
             "ToastOverlay { background-color: %1; border: 1px solid %2; border-radius: 8px; }")
                           .arg(bg, border));

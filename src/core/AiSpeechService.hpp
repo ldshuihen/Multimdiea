@@ -64,6 +64,10 @@ public:
     [[nodiscard]] static QString extractChatCompletionContent(const QByteArray& jsonData);
     [[nodiscard]] static std::vector<SubtitleSegment> parseAnnotatedSubtitleLines(
         const QString& llmOutput, const std::vector<SubtitleSegment>& originals);
+    [[nodiscard]] static std::vector<SubtitleSegment> applySubtitleFormattingPolicy(
+        const std::vector<SubtitleSegment>& segments,
+        int maxLineChars,
+        double maxSegmentDurationSec);
     [[nodiscard]] static bool isTransientHttpFailure(int httpStatusCode, QNetworkReply::NetworkError netErr);
     [[nodiscard]] static std::vector<std::vector<SubtitleSegment>> splitSubtitleBatches(
         const std::vector<SubtitleSegment>& segments,

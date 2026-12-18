@@ -98,7 +98,7 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
 
     auto* emptyIcon = new QLabel(emptyPage);
     emptyIcon->setAlignment(Qt::AlignCenter);
-    emptyIcon->setPixmap(mm::icons::importFile(QColor(QStringLiteral("#0ea5e9"))).pixmap(QSize(34, 34)));
+    emptyIcon->setPixmap(mm::icons::importFile(QColor(QStringLiteral("#2563EB"))).pixmap(QSize(34, 34)));
     emptyIcon->setStyleSheet(QStringLiteral("background: transparent;"));
     m_emptyTitle = new QLabel(QStringLiteral("媒体库暂无素材"), emptyPage);
     m_emptyTitle->setAlignment(Qt::AlignCenter);
@@ -135,23 +135,28 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
     libraryLay->addWidget(m_editSearchMedia);
 
     auto* filterToolsRow = new QHBoxLayout();
-    filterToolsRow->setSpacing(4);
+    filterToolsRow->setSpacing(6);
+    auto* filterSeg = new QFrame(libraryPage);
+    filterSeg->setObjectName(QStringLiteral("segFrame"));
+    auto* filterSegLay = new QHBoxLayout(filterSeg);
+    filterSegLay->setContentsMargins(2, 2, 2, 2);
+    filterSegLay->setSpacing(2);
+
     m_filterKindGroup = new QButtonGroup(libraryPage);
     m_filterKindGroup->setExclusive(true);
-    m_btnFilterAll = new QPushButton(QStringLiteral("全部"), libraryPage);
-    m_btnFilterVideo = new QPushButton(QStringLiteral("视频"), libraryPage);
-    m_btnFilterAudio = new QPushButton(QStringLiteral("音频"), libraryPage);
+    m_btnFilterAll = new QPushButton(QStringLiteral("全部"), filterSeg);
+    m_btnFilterVideo = new QPushButton(QStringLiteral("视频"), filterSeg);
+    m_btnFilterAudio = new QPushButton(QStringLiteral("音频"), filterSeg);
     int kIdx = 0;
     for (auto* btn : {m_btnFilterAll, m_btnFilterVideo, m_btnFilterAudio}) {
+        btn->setObjectName(QStringLiteral("segButton"));
         btn->setCheckable(true);
-        btn->setFixedHeight(22);
-        btn->setStyleSheet(QStringLiteral(
-            "QPushButton { padding: 1px 8px; font-size: 11px; border-radius: 4px; }"
-            "QPushButton:checked { background: #0284c7; color: #ffffff; border-color: #0284c7; }"));
+        btn->setFixedHeight(20);
         m_filterKindGroup->addButton(btn, kIdx++);
-        filterToolsRow->addWidget(btn);
+        filterSegLay->addWidget(btn);
     }
     m_btnFilterAll->setChecked(true);
+    filterToolsRow->addWidget(filterSeg);
 
     m_comboMediaSort = new QComboBox(libraryPage);
     m_comboMediaSort->setFixedHeight(22);
@@ -193,6 +198,26 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
 
         QMenu menu(this);
         const auto selected = selectedAssets();
+        std::vector<MediaAsset> selectedVideos;
+        std::vector<MediaAsset> selectedAudios;
+        for (const auto& s : selected) {
+            if (s.kind == MediaKind::Video) selectedVideos.push_back(s);
+            if (s.hasAudio) selectedAudios.push_back(s);
+        }
+        if (selectedVideos.size() >= 2) {
+            QAction* actMergeSelVid = menu.addAction(
+                QStringLiteral("合并选中的 %1 个视频为一个视频...").arg(selectedVideos.size()));
+            connect(actMergeSelVid, &QAction::triggered, this, [this, selectedVideos]() {
+                emit mergeVideosRequested(selectedVideos);
+            });
+        }
+        if (selectedAudios.size() >= 2) {
+            QAction* actMergeSelAud = menu.addAction(
+                QStringLiteral("合并选中的 %1 个音频/音轨为完整音频...").arg(selectedAudios.size()));
+            connect(actMergeSelAud, &QAction::triggered, this, [this, selectedAudios]() {
+                emit mergeAudiosRequested(selectedAudios);
+            });
+        }
         if (selected.size() > 1) {
             QAction* actEnqueueSel = menu.addAction(
                 QStringLiteral("将选中的 %1 个媒体加入转换队列").arg(selected.size()));
@@ -218,6 +243,7 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
     });
 
     auto* mediaBtns = new QHBoxLayout();
+    mediaBtns->setSpacing(5);
     m_btnBatchQueue = new QPushButton(QStringLiteral("全部加入队列"), mediaTab);
     m_btnBatchQueue->setObjectName(QStringLiteral("accentButton"));
     m_btnBatchQueue->setEnabled(false);
@@ -226,6 +252,24 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
     mediaBtns->addWidget(m_btnBatchQueue, 1);
     mediaBtns->addWidget(m_btnRemoveAsset);
     mediaLayout->addLayout(mediaBtns);
+
+    auto* mergeBtns = new QHBoxLayout();
+    mergeBtns->setSpacing(5);
+    m_btnMergeVideos = new QPushButton(mm::icons::mergeVideos(mm::theme::iconNormalColor()),
+                                       QStringLiteral("合并视频"), mediaTab);
+    m_btnMergeVideos->setIconSize(QSize(13, 13));
+    m_btnMergeVideos->setEnabled(false);
+    m_btnMergeVideos->setToolTip(QStringLiteral("导入 2 个及以上视频后，可按顺序合并为一个完整视频"));
+
+    m_btnMergeAudios = new QPushButton(mm::icons::mergeAudios(mm::theme::iconNormalColor()),
+                                       QStringLiteral("合并音频"), mediaTab);
+    m_btnMergeAudios->setIconSize(QSize(13, 13));
+    m_btnMergeAudios->setEnabled(false);
+    m_btnMergeAudios->setToolTip(QStringLiteral("导入 2 个及以上音频后，可按顺序合并为一条完整音频（支持交叉淡化过渡）"));
+
+    mergeBtns->addWidget(m_btnMergeVideos, 1);
+    mergeBtns->addWidget(m_btnMergeAudios, 1);
+    mediaLayout->addLayout(mergeBtns);
 
     m_tabs->addTab(mediaTab, QStringLiteral("媒体库 (0)"));
 
@@ -282,6 +326,34 @@ MediaQueuePanel::MediaQueuePanel(QWidget* parent)
             emit batchEnqueueRequested(vis);
         }
     });
+    connect(m_btnMergeVideos, &QPushButton::clicked, this, [this]() {
+        std::vector<MediaAsset> picked;
+        for (const auto& s : selectedAssets()) {
+            if (s.kind == MediaKind::Video) picked.push_back(s);
+        }
+        if (picked.size() >= 2) {
+            emit mergeVideosRequested(picked);
+            return;
+        }
+        const auto allVids = libraryVideos();
+        if (allVids.size() >= 2) {
+            emit mergeVideosRequested(allVids);
+        }
+    });
+    connect(m_btnMergeAudios, &QPushButton::clicked, this, [this]() {
+        std::vector<MediaAsset> picked;
+        for (const auto& s : selectedAssets()) {
+            if (s.hasAudio) picked.push_back(s);
+        }
+        if (picked.size() >= 2) {
+            emit mergeAudiosRequested(picked);
+            return;
+        }
+        const auto allAuds = libraryAudios();
+        if (allAuds.size() >= 2) {
+            emit mergeAudiosRequested(allAuds);
+        }
+    });
     connect(m_btnRetryFailed, &QPushButton::clicked,
             this, &MediaQueuePanel::retryAllFailedRequested);
     connect(m_btnClearDone, &QPushButton::clicked,
@@ -300,6 +372,12 @@ void MediaQueuePanel::refreshThemeStyles() {
         m_emptyHint->setStyleSheet(
             QStringLiteral("font-size: 11px; color: %1; background: transparent;")
                 .arg(mm::theme::textMutedHex(light)));
+    }
+    if (m_btnMergeVideos) {
+        m_btnMergeVideos->setIcon(mm::icons::mergeVideos(mm::theme::iconNormalColor(light)));
+    }
+    if (m_btnMergeAudios) {
+        m_btnMergeAudios->setIcon(mm::icons::mergeAudios(mm::theme::iconNormalColor(light)));
     }
     for (int i = 0; i < m_mediaList->count(); ++i) {
         if (QListWidgetItem* it = m_mediaList->item(i)) {
@@ -429,9 +507,38 @@ void MediaQueuePanel::rebuildFilteredMediaList(const QString& selectAssetId) {
     }
 }
 
+std::vector<MediaAsset> MediaQueuePanel::libraryVideos() const {
+    std::vector<MediaAsset> vids;
+    for (const auto& a : m_assets) {
+        if (a.kind == MediaKind::Video) {
+            vids.push_back(a);
+        }
+    }
+    return vids;
+}
+
+std::vector<MediaAsset> MediaQueuePanel::libraryAudios() const {
+    std::vector<MediaAsset> auds;
+    for (const auto& a : m_assets) {
+        if (a.kind == MediaKind::Audio && a.hasAudio) {
+            auds.push_back(a);
+        }
+    }
+    return auds;
+}
+
 void MediaQueuePanel::updateMediaActionButtons() {
     const auto selected = selectedAssets();
     const int visCount = m_mediaList ? m_mediaList->count() : 0;
+    int selectedVideoCount = 0;
+    int selectedAudioCount = 0;
+    for (const auto& s : selected) {
+        if (s.kind == MediaKind::Video) ++selectedVideoCount;
+        if (s.kind == MediaKind::Audio && s.hasAudio) ++selectedAudioCount;
+    }
+    const int totalVideoCount = static_cast<int>(libraryVideos().size());
+    const int totalAudioCount = static_cast<int>(libraryAudios().size());
+
     if (m_btnBatchQueue) {
         if (selected.size() > 1) {
             m_btnBatchQueue->setText(QStringLiteral("选中 %1 项加入队列").arg(selected.size()));
@@ -442,6 +549,30 @@ void MediaQueuePanel::updateMediaActionButtons() {
         } else {
             m_btnBatchQueue->setText(QStringLiteral("全部加入队列"));
             m_btnBatchQueue->setEnabled(!m_assets.empty());
+        }
+    }
+    if (m_btnMergeVideos) {
+        if (selectedVideoCount >= 2) {
+            m_btnMergeVideos->setText(QStringLiteral("合选视频(%1)").arg(selectedVideoCount));
+            m_btnMergeVideos->setEnabled(true);
+        } else if (totalVideoCount >= 2) {
+            m_btnMergeVideos->setText(QStringLiteral("合并视频(%1)").arg(totalVideoCount));
+            m_btnMergeVideos->setEnabled(true);
+        } else {
+            m_btnMergeVideos->setText(QStringLiteral("合并视频(≥2)"));
+            m_btnMergeVideos->setEnabled(false);
+        }
+    }
+    if (m_btnMergeAudios) {
+        if (selectedAudioCount >= 2) {
+            m_btnMergeAudios->setText(QStringLiteral("合选音频(%1)").arg(selectedAudioCount));
+            m_btnMergeAudios->setEnabled(true);
+        } else if (totalAudioCount >= 2) {
+            m_btnMergeAudios->setText(QStringLiteral("合并音频(%1)").arg(totalAudioCount));
+            m_btnMergeAudios->setEnabled(true);
+        } else {
+            m_btnMergeAudios->setText(QStringLiteral("合并音频(≥2)"));
+            m_btnMergeAudios->setEnabled(false);
         }
     }
     if (m_btnRemoveAsset) {
@@ -673,20 +804,20 @@ QWidget* MediaQueuePanel::createTaskItemWidget(const ConvertTask& task) {
     auto* stateLbl = new QLabel(statusLabel(task.status), container);
     stateLbl->setObjectName(QStringLiteral("stateLbl"));
     QString badgeStyle = light
-        ? QStringLiteral("background:#e2e8f0; color:#475569; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
-        : QStringLiteral("background:#1e293b; color:#94a3b8; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+        ? QStringLiteral("background:#ECE9E0; color:#505662; border:1px solid #D6D2C7; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+        : QStringLiteral("background:#1D2129; color:#9BA3B4; border:1px solid #2C3340; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     if (task.status == TaskStatus::Running) {
         badgeStyle = light
-            ? QStringLiteral("background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
-            : QStringLiteral("background:#0c4a6e; color:#7dd3fc; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+            ? QStringLiteral("background:#E5EEFA; color:#1E5FAF; border:1px solid #B6CEF0; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+            : QStringLiteral("background:#162B4D; color:#7BB4FA; border:1px solid #26487D; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     } else if (task.status == TaskStatus::Completed) {
         badgeStyle = light
-            ? QStringLiteral("background:#d1fae5; color:#065f46; border:1px solid #a7f3d0; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
-            : QStringLiteral("background:#064e3b; color:#6ee7b7; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+            ? QStringLiteral("background:#E6F2EE; color:#125C4D; border:1px solid #96C8B9; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+            : QStringLiteral("background:#15312A; color:#5CC9A7; border:1px solid #24574A; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     } else if (task.status == TaskStatus::Failed) {
         badgeStyle = light
-            ? QStringLiteral("background:#fee2e2; color:#991b1b; border:1px solid #fecaca; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
-            : QStringLiteral("background:#450a0a; color:#fca5a5; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
+            ? QStringLiteral("background:#FBEAE9; color:#B42318; border:1px solid #E5ABA7; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+            : QStringLiteral("background:#3A181D; color:#F28B82; border:1px solid #6E2932; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;");
     }
     stateLbl->setStyleSheet(badgeStyle);
 
@@ -925,8 +1056,8 @@ void MediaQueuePanel::updateSingleTask(const ConvertTask& task) {
             stateLbl->setText(statusLabel(task.status));
             stateLbl->setStyleSheet(
                 mm::theme::isLight()
-                    ? QStringLiteral("background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
-                    : QStringLiteral("background:#0c4a6e; color:#7dd3fc; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;"));
+                    ? QStringLiteral("background:#E5EEFA; color:#1E5FAF; border:1px solid #B6CEF0; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;")
+                    : QStringLiteral("background:#162B4D; color:#7BB4FA; border:1px solid #26487D; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:700;"));
         }
     } else {
         // State transition changes layout -> rebuild item widget cleanly

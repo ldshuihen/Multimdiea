@@ -548,10 +548,17 @@ SubtitleDialog::SubtitleDialog(const MediaAsset& asset,
                     dlg.exec();
                 } else {
                     if (!updated.empty()) {
-                        populateTable(updated);
+                        std::vector<SubtitleSegment> finalUpdated = updated;
+                        if (kind == LlmTaskKind::Proofread) {
+                            const int maxChars = AppSettings::instance().config().subtitleMaxLineChars;
+                            if (maxChars >= 6) {
+                                finalUpdated = AiSpeechService::applySubtitleFormattingPolicy(updated, maxChars, 0.0);
+                            }
+                        }
+                        populateTable(finalUpdated);
                         if (m_checkAutoApplyVideo && m_checkAutoApplyVideo->isChecked()) {
                             m_tableDirty = false;
-                            emit applySubtitlesToWorkbench(updated);
+                            emit applySubtitlesToWorkbench(finalUpdated);
                         } else {
                             m_tableDirty = true;
                         }
@@ -593,6 +600,11 @@ void SubtitleDialog::refreshModelCombos() {
 
     const int langIdx = m_comboLanguage->findData(cfg.whisperLanguage);
     if (langIdx >= 0) m_comboLanguage->setCurrentIndex(langIdx);
+
+    if (m_comboTargetLang) {
+        const int tlIdx = m_comboTargetLang->findData(cfg.aiTranslateTargetLang);
+        if (tlIdx >= 0) m_comboTargetLang->setCurrentIndex(tlIdx);
+    }
 }
 
 void SubtitleDialog::populateTable(const std::vector<SubtitleSegment>& segs) {

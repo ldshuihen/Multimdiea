@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MultimediaWorkbench VERSION 3.4.0 LANGUAGES C CXX)
+project(MultimediaWorkbench VERSION 3.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -159,6 +159,8 @@ add_executable(MultimediaWorkbench WIN32
     src/ui/SubtitleDialog.hpp
     src/ui/SubtitleDialog.cpp
     src/ui/ToastOverlay.hpp
+    src/ui/VideoMergeDialog.hpp
+    src/ui/VideoMergeDialog.cpp
     resources/resources.qrc
     resources/app.rc
 )
@@ -267,6 +269,8 @@ add_executable(multimedia_ui_tests
     src/ui/SubtitleDialog.cpp
     src/ui/SubtitleStyleUiHelper.hpp
     src/ui/ToastOverlay.hpp
+    src/ui/VideoMergeDialog.hpp
+    src/ui/VideoMergeDialog.cpp
     src/ui/WaveformWidget.hpp
     src/ui/WaveformWidget.cpp
 )

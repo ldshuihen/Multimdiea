@@ -1,4 +1,5 @@
 #include "SettingsDialog.hpp"
+#include "StudioIcons.hpp"
 #include "StudioSplitter.hpp"
 #include "SubtitleStyleUiHelper.hpp"
 #include "ThemePalette.hpp"
@@ -74,7 +75,7 @@ class SubtitleStylePreviewWidget final : public QWidget {
 public:
     explicit SubtitleStylePreviewWidget(QWidget* parent = nullptr)
         : QWidget(parent) {
-        setMinimumSize(300, 185);
+        setMinimumSize(250, 180);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
 
@@ -222,9 +223,9 @@ private:
 SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int initialTab)
     : QDialog(parent), m_cache(cache) {
     setWindowTitle(QStringLiteral("工作台系统与 AI 模型设置"));
-    setMinimumSize(780, 520);
-    int targetW = 960;
-    int targetH = 680;
+    setMinimumSize(820, 540);
+    int targetW = 1040;
+    int targetH = 710;
     const QScreen* scr = (parent && parent->screen()) ? parent->screen() : QGuiApplication::primaryScreen();
     if (scr) {
         const QRect avail = scr->availableGeometry();
@@ -237,12 +238,65 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     m_profiles = cfg.aiProfiles.empty() ? AppSettings::createDefaultAiProfiles() : cfg.aiProfiles;
 
     auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(12, 12, 12, 12);
     root->setSpacing(10);
 
-    m_tabs = new QTabWidget(this);
+    // Enterprise split body: Left category sidebar + Right header & stacked scrollable forms
+    auto* bodyFrame = new QFrame(this);
+    bodyFrame->setObjectName(QStringLiteral("settingsBodyFrame"));
+    auto* bodyLayout = new QHBoxLayout(bodyFrame);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+
+    auto* sidebar = new QFrame(bodyFrame);
+    sidebar->setObjectName(QStringLiteral("settingsSidebar"));
+    sidebar->setFixedWidth(178);
+    auto* sidebarLayout = new QVBoxLayout(sidebar);
+    sidebarLayout->setContentsMargins(0, 12, 0, 12);
+    sidebarLayout->setSpacing(6);
+
+    auto* sidebarCaption = new QLabel(QStringLiteral("设置分类"), sidebar);
+    sidebarCaption->setObjectName(QStringLiteral("settingsSidebarCaption"));
+    sidebarLayout->addWidget(sidebarCaption);
+
+    m_navList = new QListWidget(sidebar);
+    m_navList->setObjectName(QStringLiteral("settingsNavList"));
+    m_navList->setIconSize(QSize(15, 15));
+    m_navList->setSpacing(2);
+    m_navList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_navList->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    sidebarLayout->addWidget(m_navList, 1);
+
+    auto* rightPane = new QWidget(bodyFrame);
+    auto* rightPaneLayout = new QVBoxLayout(rightPane);
+    rightPaneLayout->setContentsMargins(0, 0, 0, 0);
+    rightPaneLayout->setSpacing(0);
+
+    auto* pageHeader = new QFrame(rightPane);
+    pageHeader->setObjectName(QStringLiteral("settingsPageHeader"));
+    auto* headerLayout = new QVBoxLayout(pageHeader);
+    headerLayout->setContentsMargins(16, 11, 16, 10);
+    headerLayout->setSpacing(2);
+    m_lblPageTitle = new QLabel(pageHeader);
+    m_lblPageTitle->setObjectName(QStringLiteral("settingsPageTitle"));
+    m_lblPageDesc = new QLabel(pageHeader);
+    m_lblPageDesc->setObjectName(QStringLiteral("settingsPageDesc"));
+    m_lblPageDesc->setWordWrap(true);
+    headerLayout->addWidget(m_lblPageTitle);
+    headerLayout->addWidget(m_lblPageDesc);
+    rightPaneLayout->addWidget(pageHeader);
+
+    m_pages = new QStackedWidget(rightPane);
+    rightPaneLayout->addWidget(m_pages, 1);
+
+    bodyLayout->addWidget(sidebar);
+    bodyLayout->addWidget(rightPane, 1);
 
     auto wrapScrollable = [&](QWidget* inner) {
-        auto* area = new QScrollArea(m_tabs);
+        if (auto* lay = inner->layout()) {
+            lay->setContentsMargins(16, 12, 16, 14);
+        }
+        auto* area = new QScrollArea(m_pages);
         area->setWidgetResizable(true);
         area->setFrameShape(QFrame::NoFrame);
         area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -251,6 +305,17 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
         inner->setStyleSheet(QStringLiteral("#settingsScrollInner { background: transparent; }"));
         area->setWidget(inner);
         return area;
+    };
+
+    auto addCategoryPage = [&](const QString& navTitle,
+                               const QString& pageTitle,
+                               const QString& pageDesc,
+                               int iconKind,
+                               QWidget* pageWidget) {
+        m_categories.push_back(CategoryMeta{navTitle, pageTitle, pageDesc, iconKind});
+        m_pages->addWidget(wrapScrollable(pageWidget));
+        auto* item = new QListWidgetItem(navTitle, m_navList);
+        item->setSizeHint(QSize(156, 36));
     };
 
     // ================= Tab 1: General Performance, Playback & Storage =================
@@ -290,11 +355,13 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     m_spinSilenceDb->setRange(-70.0, -10.0);
     m_spinSilenceDb->setSingleStep(1.0);
     m_spinSilenceDb->setSuffix(QStringLiteral(" dB"));
+    m_spinSilenceDb->setMinimumWidth(112);
     m_spinSilenceDb->setValue(cfg.silenceThresholdDb);
     m_spinSilenceMinDur = new QDoubleSpinBox(perfGroup);
     m_spinSilenceMinDur->setRange(0.2, 5.0);
     m_spinSilenceMinDur->setSingleStep(0.1);
     m_spinSilenceMinDur->setSuffix(QStringLiteral(" 秒"));
+    m_spinSilenceMinDur->setMinimumWidth(96);
     m_spinSilenceMinDur->setValue(cfg.silenceMinDurationSec);
     silRow->addWidget(new QLabel(QStringLiteral("阈值:"), perfGroup));
     silRow->addWidget(m_spinSilenceDb);
@@ -307,6 +374,21 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     m_checkHwdec = new QCheckBox(QStringLiteral("启用 GPU 硬件加速解码 (D3D11VA / DXVA2)"), perfGroup);
     m_checkHwdec->setChecked(cfg.hwdecEnabled);
     perfForm->addRow(QString(), m_checkHwdec);
+
+    m_checkPitchCorrection = new QCheckBox(
+        QStringLiteral("倍速播放时保持人声原调（取消可用于降调/变调试听）"), perfGroup);
+    m_checkPitchCorrection->setChecked(cfg.playbackPitchCorrection);
+    perfForm->addRow(QString(), m_checkPitchCorrection);
+
+    m_checkAutoPlayOnLoad = new QCheckBox(
+        QStringLiteral("导入或切换媒体后自动开始播放（取消则停留在首帧等待播放）"), perfGroup);
+    m_checkAutoPlayOnLoad->setChecked(cfg.autoPlayOnLoad);
+    perfForm->addRow(QString(), m_checkAutoPlayOnLoad);
+
+    m_checkDefaultSpectrum = new QCheckBox(
+        QStringLiteral("打开媒体时默认开启实时声波频谱分析（关闭可降低 CPU 占用）"), perfGroup);
+    m_checkDefaultSpectrum->setChecked(cfg.realtimeSpectrumEnabled);
+    perfForm->addRow(QString(), m_checkDefaultSpectrum);
 
     m_checkStereoWave = new QCheckBox(QStringLiteral("双声道立体声分离声波显示 (L / R)"), perfGroup);
     m_checkStereoWave->setChecked(cfg.stereoWaveformEnabled);
@@ -361,6 +443,33 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     tempRow->addWidget(btnClearTemp);
     tempRow->addWidget(btnOpenDataDir);
     storeForm->addRow(QStringLiteral("临时预览缓存:"), tempRow);
+
+    auto* snapTopRow = new QHBoxLayout();
+    m_comboSnapshotFormat = new QComboBox(storeGroup);
+    m_comboSnapshotFormat->addItem(QStringLiteral("PNG 无损图片 (*.png)"), QStringLiteral("png"));
+    m_comboSnapshotFormat->addItem(QStringLiteral("JPG 轻量图片 (*.jpg)"), QStringLiteral("jpg"));
+    const int sFmtIdx = m_comboSnapshotFormat->findData(cfg.snapshotFormat);
+    if (sFmtIdx >= 0) m_comboSnapshotFormat->setCurrentIndex(sFmtIdx);
+    m_checkSnapshotSilentSave = new QCheckBox(QStringLiteral("点击截图直接静默保存（不弹路径框）"), storeGroup);
+    m_checkSnapshotSilentSave->setChecked(cfg.snapshotSilentSave);
+    snapTopRow->addWidget(m_comboSnapshotFormat);
+    snapTopRow->addSpacing(8);
+    snapTopRow->addWidget(m_checkSnapshotSilentSave, 1);
+    storeForm->addRow(QStringLiteral("视频截图方式:"), snapTopRow);
+
+    auto* snapDirRow = new QHBoxLayout();
+    m_editSnapshotDir = new QLineEdit(cfg.snapshotDir, storeGroup);
+    m_editSnapshotDir->setPlaceholderText(QStringLiteral("留空则默认保存到当前视频源文件所在文件夹"));
+    auto* btnBrowseSnapDir = new QPushButton(QStringLiteral("浏览"), storeGroup);
+    connect(btnBrowseSnapDir, &QPushButton::clicked, this, [this]() {
+        const QString d = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("选择视频截图保存目录"), m_editSnapshotDir->text());
+        if (!d.isEmpty()) m_editSnapshotDir->setText(d);
+    });
+    snapDirRow->addWidget(m_editSnapshotDir, 1);
+    snapDirRow->addWidget(btnBrowseSnapDir);
+    storeForm->addRow(QStringLiteral("截图默认目录:"), snapDirRow);
+
     genLayout->addWidget(storeGroup);
 
     auto* libGroup = new QGroupBox(QStringLiteral("媒体库与导出联动"), tabGeneral);
@@ -390,9 +499,19 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     connect(m_checkAutoAddExported, &QCheckBox::toggled,
             m_checkAutoSelectSingleExported, &QCheckBox::setEnabled);
 
+    m_checkAutoLoadCompanionSub = new QCheckBox(
+        QStringLiteral("载入视频时自动检测并挂载同目录同名外挂字幕 (.srt / .ass / .vtt)"), libGroup);
+    m_checkAutoLoadCompanionSub->setChecked(cfg.autoLoadCompanionSubtitle);
+    libLayout->addWidget(m_checkAutoLoadCompanionSub);
+
     genLayout->addWidget(libGroup);
     genLayout->addStretch(1);
-    m_tabs->addTab(wrapScrollable(tabGeneral), QStringLiteral("基础性能、播控与缓存"));
+    addCategoryPage(
+        QStringLiteral("常规与播控"),
+        QStringLiteral("常规外观、播控与存储缓存"),
+        QStringLiteral("界面主题、静音检测默认阈值、GPU 硬件解码、声波缓存及媒体库联动"),
+        0,
+        tabGeneral);
 
     // ================= Tab 2: AI Models (Whisper + Qwen + OpenAI + Ollama) =================
     auto* tabAi = new QWidget();
@@ -566,9 +685,72 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     dlLayout->addLayout(dlProgRow);
 
     aiOuter->addWidget(dlGroup);
-    m_tabs->addTab(wrapScrollable(tabAi), QStringLiteral("AI 模型管理 (Whisper / 千问 / 豆包 / 混元 / 百度 / Ollama)"));
 
-    // ================= Tab 3: Delivery Standards, Default Encoders & Subtitle Burn-in =================
+    auto* subAiGroup = new QGroupBox(QStringLiteral("AI 切片时长、术语词表与字幕自动规整策略"), tabAi);
+    auto* subAiForm = new QFormLayout(subAiGroup);
+    subAiForm->setSpacing(6);
+
+    auto* aiPolicyRow1 = new QHBoxLayout();
+    m_comboDefaultTargetLang = new QComboBox(subAiGroup);
+    m_comboDefaultTargetLang->addItem(QStringLiteral("英文 (English)"), QStringLiteral("英文"));
+    m_comboDefaultTargetLang->addItem(QStringLiteral("简体中文"), QStringLiteral("中文"));
+    m_comboDefaultTargetLang->addItem(QStringLiteral("日文 (日本語)"), QStringLiteral("日文"));
+    m_comboDefaultTargetLang->addItem(QStringLiteral("韩文 (한국어)"), QStringLiteral("韩文"));
+    const int tlIdx = m_comboDefaultTargetLang->findData(cfg.aiTranslateTargetLang);
+    if (tlIdx >= 0) m_comboDefaultTargetLang->setCurrentIndex(tlIdx);
+
+    m_spinAsrChunkSec = new QSpinBox(subAiGroup);
+    m_spinAsrChunkSec->setRange(10, 45);
+    m_spinAsrChunkSec->setSuffix(QStringLiteral(" 秒"));
+    m_spinAsrChunkSec->setMinimumWidth(92);
+    m_spinAsrChunkSec->setValue(cfg.asrChunkDurationSec);
+    m_spinAsrChunkSec->setToolTip(QStringLiteral("千问/云端识别长音频时单个声学分片的最大时长（10~45 秒）"));
+    aiPolicyRow1->addWidget(m_comboDefaultTargetLang, 1);
+    aiPolicyRow1->addSpacing(8);
+    aiPolicyRow1->addWidget(new QLabel(QStringLiteral("切片上限:"), subAiGroup));
+    aiPolicyRow1->addWidget(m_spinAsrChunkSec);
+    subAiForm->addRow(QStringLiteral("翻译目标与切片:"), aiPolicyRow1);
+
+    auto* aiPolicyRow2 = new QHBoxLayout();
+    m_spinSubMaxChars = new QSpinBox(subAiGroup);
+    m_spinSubMaxChars->setRange(0, 80);
+    m_spinSubMaxChars->setSpecialValueText(QStringLiteral("不限制换行"));
+    m_spinSubMaxChars->setSuffix(QStringLiteral(" 字"));
+    m_spinSubMaxChars->setMinimumWidth(116);
+    m_spinSubMaxChars->setValue(cfg.subtitleMaxLineChars);
+    m_spinSubMaxChars->setToolTip(QStringLiteral("AI 识别/校对后单行超过此字数时自动按标点智能换行（0 表示不强制换行）"));
+
+    m_spinSubMaxDur = new QDoubleSpinBox(subAiGroup);
+    m_spinSubMaxDur->setRange(0.0, 30.0);
+    m_spinSubMaxDur->setSingleStep(1.0);
+    m_spinSubMaxDur->setSpecialValueText(QStringLiteral("不拆分长句"));
+    m_spinSubMaxDur->setSuffix(QStringLiteral(" 秒"));
+    m_spinSubMaxDur->setMinimumWidth(116);
+    m_spinSubMaxDur->setValue(cfg.subtitleMaxSegDurationSec);
+    m_spinSubMaxDur->setToolTip(QStringLiteral("单条字幕时长超过此阈值时按标点均匀拆分成多条短字幕（0 表示不拆分）"));
+
+    aiPolicyRow2->addWidget(new QLabel(QStringLiteral("单行上限:"), subAiGroup));
+    aiPolicyRow2->addWidget(m_spinSubMaxChars);
+    aiPolicyRow2->addSpacing(8);
+    aiPolicyRow2->addWidget(new QLabel(QStringLiteral("单条最长:"), subAiGroup));
+    aiPolicyRow2->addWidget(m_spinSubMaxDur);
+    aiPolicyRow2->addStretch(1);
+    subAiForm->addRow(QStringLiteral("字幕排版限制:"), aiPolicyRow2);
+
+    m_editAiGlossary = new QLineEdit(cfg.aiGlossaryPrompt, subAiGroup);
+    m_editAiGlossary->setPlaceholderText(
+        QStringLiteral("选填行业专有名词、人名或品牌词汇（以逗号分隔，识别与翻译时优先保持标准写法）"));
+    subAiForm->addRow(QStringLiteral("专业词表提示:"), m_editAiGlossary);
+
+    aiOuter->addWidget(subAiGroup);
+    addCategoryPage(
+        QStringLiteral("AI 大模型"),
+        QStringLiteral("AI 语音识别与文本大模型"),
+        QStringLiteral("Whisper / 千问 / 豆包 / 混元 / 百度 / Ollama 引擎、API 密钥与离线模型下载"),
+        1,
+        tabAi);
+
+    // ================= Category 3: Delivery Standards & Default Encoders =================
     auto* tabDelivery = new QWidget();
     auto* delivLayout = new QVBoxLayout(tabDelivery);
     delivLayout->setSpacing(10);
@@ -628,6 +810,10 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     m_comboDefaultConflict->addItem(QStringLiteral("跳过已有文件"), static_cast<int>(ConflictStrategy::Skip));
     const int confIdx = m_comboDefaultConflict->findData(static_cast<int>(cfg.defaultConflictStrategy));
     if (confIdx >= 0) m_comboDefaultConflict->setCurrentIndex(confIdx);
+    if (m_checkDefaultTwoPassLoudnorm) m_checkDefaultTwoPassLoudnorm->setChecked(cfg.defaultTwoPassLoudnorm);
+    if (m_spinCustomVideoCrf) m_spinCustomVideoCrf->setValue(cfg.customVideoCrf);
+    if (m_spinFfmpegMaxThreads) m_spinFfmpegMaxThreads->setValue(cfg.ffmpegMaxThreads);
+    if (m_checkExportCompanionSrt) m_checkExportCompanionSrt->setChecked(cfg.exportCompanionSrt);
     vidEncRow->addWidget(m_comboDefaultVideoQuality, 1);
     vidEncRow->addWidget(m_comboDefaultConflict);
     loudForm->addRow(QStringLiteral("视频画质 / 重名策略:"), vidEncRow);
@@ -656,14 +842,69 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     m_lblLoudnessSpec->setObjectName(QStringLiteral("infoSpecBox"));
     m_lblLoudnessSpec->setWordWrap(true);
     loudLayout->addWidget(m_lblLoudnessSpec);
+
+    m_checkDefaultTwoPassLoudnorm = new QCheckBox(
+        QStringLiteral("启用响度标准化时默认开启「两遍精确线性校准 (Two-Pass)」（关闭则速度更快）"),
+        loudGroup);
+    m_checkDefaultTwoPassLoudnorm->setChecked(cfg.defaultTwoPassLoudnorm);
+    loudLayout->addWidget(m_checkDefaultTwoPassLoudnorm);
     delivLayout->addWidget(loudGroup);
 
-    auto* subGroup = new QGroupBox(QStringLiteral("字幕硬烧录默认外观"), tabDelivery);
+    auto* encTuneGroup = new QGroupBox(QStringLiteral("高级编码微调、CPU 占用保护与伴随输出"), tabDelivery);
+    auto* encTuneForm = new QFormLayout(encTuneGroup);
+    encTuneForm->setSpacing(6);
+
+    auto* tuneRow = new QHBoxLayout();
+    m_spinCustomVideoCrf = new QSpinBox(encTuneGroup);
+    m_spinCustomVideoCrf->setRange(0, 40);
+    m_spinCustomVideoCrf->setSpecialValueText(QStringLiteral("跟随画质预设"));
+    m_spinCustomVideoCrf->setMinimumWidth(128);
+    m_spinCustomVideoCrf->setValue(cfg.customVideoCrf);
+    m_spinCustomVideoCrf->setToolTip(QStringLiteral("0 = 自动使用「快速/均衡/高画质」预设；14~32 为手动 CRF（越小越清晰、体积越大）"));
+
+    m_spinFfmpegMaxThreads = new QSpinBox(encTuneGroup);
+    m_spinFfmpegMaxThreads->setRange(0, 32);
+    m_spinFfmpegMaxThreads->setSpecialValueText(QStringLiteral("自动调度"));
+    m_spinFfmpegMaxThreads->setSuffix(QStringLiteral(" 线程"));
+    m_spinFfmpegMaxThreads->setMinimumWidth(116);
+    m_spinFfmpegMaxThreads->setValue(cfg.ffmpegMaxThreads);
+    m_spinFfmpegMaxThreads->setToolTip(QStringLiteral("限制 FFmpeg 编码最大 CPU 线程数，防止后台批量转码吃满整机导致卡顿（0 = 自动）"));
+
+    tuneRow->addWidget(new QLabel(QStringLiteral("自定义 CRF:"), encTuneGroup));
+    tuneRow->addWidget(m_spinCustomVideoCrf);
+    tuneRow->addSpacing(8);
+    tuneRow->addWidget(new QLabel(QStringLiteral("CPU 线程上限:"), encTuneGroup));
+    tuneRow->addWidget(m_spinFfmpegMaxThreads);
+    tuneRow->addStretch(1);
+    encTuneForm->addRow(QStringLiteral("高级转码调优:"), tuneRow);
+
+    m_checkExportCompanionSrt = new QCheckBox(
+        QStringLiteral("导出视频时若存在字幕，自动在成品同目录同步输出同名 .srt 伴随字幕文件"),
+        encTuneGroup);
+    m_checkExportCompanionSrt->setChecked(cfg.exportCompanionSrt);
+    encTuneForm->addRow(QString(), m_checkExportCompanionSrt);
+
+    delivLayout->addWidget(encTuneGroup);
+    delivLayout->addStretch(1);
+    addCategoryPage(
+        QStringLiteral("交付与编码"),
+        QStringLiteral("音视频交付标准与默认编码"),
+        QStringLiteral("响度标准（-16 / -14 / -23 LUFS）、默认音频格式比特率、硬件编码与重名策略"),
+        2,
+        tabDelivery);
+
+    // ================= Category 4: Subtitle Burn-in Appearance Preset =================
+    auto* tabSubtitleStyle = new QWidget();
+    auto* subTabLayout = new QVBoxLayout(tabSubtitleStyle);
+    subTabLayout->setSpacing(10);
+
+    auto* subGroup = new QGroupBox(QStringLiteral("字幕硬烧录默认外观"), tabSubtitleStyle);
     auto* subOuter = new QVBoxLayout(subGroup);
     subOuter->setSpacing(8);
 
     // Quick appearance presets row
     auto* presetRow = new QHBoxLayout();
+    presetRow->setSpacing(5);
     presetRow->addWidget(new QLabel(QStringLiteral("快速外观方案:"), subGroup));
     auto makePresetStyle = [](const QString& font,
                               int size,
@@ -787,79 +1028,29 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     ui::fillSubtitleAlignmentCombo(m_comboSubAlignment);
     subForm->addRow(QStringLiteral("画面显示位置:"), m_comboSubAlignment);
 
-    subBody->addLayout(subForm, 3);
+    subBody->addLayout(subForm, 5);
 
     auto* previewWidget = new SubtitleStylePreviewWidget(subGroup);
     m_subPreviewWidget = previewWidget;
-    subBody->addWidget(previewWidget, 2);
+    subBody->addWidget(previewWidget, 4);
 
     subOuter->addLayout(subBody);
-    delivLayout->addWidget(subGroup, 1);
+    subTabLayout->addWidget(subGroup, 1);
 
-    m_tabs->addTab(wrapScrollable(tabDelivery), QStringLiteral("交付标准、默认编码与字幕外观"));
+    addCategoryPage(
+        QStringLiteral("字幕样式"),
+        QStringLiteral("字幕硬烧录默认外观预设"),
+        QStringLiteral("默认字体字号、主副行颜色、描边阴影、半透明底框与底部安全边距实时预览"),
+        3,
+        tabSubtitleStyle);
 
-    // ================= Tab 4: Shortcuts, Project Automation, Naming & Engine Environment =================
-    auto* tabEnv = new QWidget();
-    auto* envLayout = new QVBoxLayout(tabEnv);
-    envLayout->setSpacing(10);
+    // ================= Category 5: Output Naming, Folder Routing & Automation =================
+    auto* tabNamingAuto = new QWidget();
+    auto* namingLayout = new QVBoxLayout(tabNamingAuto);
+    namingLayout->setSpacing(10);
 
-    // 4.1 Shortcut Preset
-    auto* scGroup = new QGroupBox(QStringLiteral("剪辑快捷键方案"), tabEnv);
-    auto* scLayout = new QVBoxLayout(scGroup);
-    scLayout->setSpacing(8);
-
-    auto* scForm = new QFormLayout();
-    m_comboShortcutPreset = new QComboBox(scGroup);
-    m_comboShortcutPreset->addItem(QStringLiteral("默认工作台方案（S 分割 / X 切分选区 / C 裁剪 / Ctrl+M 合并）"),
-                                   static_cast<int>(ShortcutPreset::DefaultWorkbench));
-    m_comboShortcutPreset->addItem(QStringLiteral("剪映专业版习惯（Ctrl+B 分割 / Shift+B 切分 / Q 裁剪 / Ctrl+G 合并）"),
-                                   static_cast<int>(ShortcutPreset::CapCutStyle));
-    m_comboShortcutPreset->addItem(QStringLiteral("Premiere Pro 习惯（Ctrl+K 分割 / Shift+K 切分 / C 裁剪 / Ctrl+M 合并）"),
-                                   static_cast<int>(ShortcutPreset::PremiereStyle));
-    const int scIdx = m_comboShortcutPreset->findData(static_cast<int>(cfg.shortcutPreset));
-    if (scIdx >= 0) m_comboShortcutPreset->setCurrentIndex(scIdx);
-    scForm->addRow(QStringLiteral("键位映射方案:"), m_comboShortcutPreset);
-    scLayout->addLayout(scForm);
-
-    m_lblShortcutSummary = new QLabel(scGroup);
-    m_lblShortcutSummary->setObjectName(QStringLiteral("infoSpecBox"));
-    m_lblShortcutSummary->setWordWrap(true);
-    scLayout->addWidget(m_lblShortcutSummary);
-    envLayout->addWidget(scGroup);
-
-    // 4.2 Project Automation & Queue Completion
-    auto* autoGroup = new QGroupBox(QStringLiteral("工程自动保存与转换队列提醒"), tabEnv);
-    auto* autoForm = new QFormLayout(autoGroup);
-
-    m_spinAutosaveMin = new QSpinBox(autoGroup);
-    m_spinAutosaveMin->setRange(0, 30);
-    m_spinAutosaveMin->setSpecialValueText(QStringLiteral("关闭定时保存（仅退出时保存草稿）"));
-    m_spinAutosaveMin->setSuffix(QStringLiteral(" 分钟"));
-    m_spinAutosaveMin->setValue(cfg.autosaveIntervalMin);
-    m_spinAutosaveMin->setToolTip(QStringLiteral("每隔指定分钟自动保存当前 .mwb 工程草稿，防止异常断电丢失剪辑与字幕进度"));
-    autoForm->addRow(QStringLiteral("工程定时自动保存:"), m_spinAutosaveMin);
-
-    m_checkAutoRestoreProject = new QCheckBox(
-        QStringLiteral("启动软件时自动恢复上次未关闭的工程草稿（媒体、分段与字幕）"),
-        autoGroup);
-    m_checkAutoRestoreProject->setChecked(cfg.autoRestoreLastProject);
-    autoForm->addRow(QString(), m_checkAutoRestoreProject);
-
-    m_checkBeepOnQueueDone = new QCheckBox(
-        QStringLiteral("转换队列全部任务完成后播放系统提示音并弹出提醒"),
-        autoGroup);
-    m_checkBeepOnQueueDone->setChecked(cfg.beepOnQueueFinished);
-    autoForm->addRow(QString(), m_checkBeepOnQueueDone);
-
-    m_checkOpenFolderOnQueueDone = new QCheckBox(
-        QStringLiteral("转换队列全部完成后自动打开输出文件夹"),
-        autoGroup);
-    m_checkOpenFolderOnQueueDone->setChecked(cfg.openFolderOnQueueFinished);
-    autoForm->addRow(QString(), m_checkOpenFolderOnQueueDone);
-    envLayout->addWidget(autoGroup);
-
-    // 4.3 Output Naming Template & Per-Export-Type Folder Routing
-    auto* nameGroup = new QGroupBox(QStringLiteral("输出文件命名模板与按导出类型分目录"), tabEnv);
+    // 5.1 Output Naming Template & Per-Export-Type Folder Routing
+    auto* nameGroup = new QGroupBox(QStringLiteral("输出文件命名模板与按导出类型分目录"), tabNamingAuto);
     auto* nameLayout = new QVBoxLayout(nameGroup);
     nameLayout->setSpacing(6);
 
@@ -933,7 +1124,118 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
 
     nameLayout->addLayout(nameForm);
     nameLayout->addWidget(m_customArchiveDirsBox);
-    envLayout->addWidget(nameGroup);
+    namingLayout->addWidget(nameGroup);
+
+    // 5.2 Project Automation & Queue Completion
+    auto* autoGroup = new QGroupBox(QStringLiteral("工程自动保存与转换队列提醒"), tabNamingAuto);
+    auto* autoForm = new QFormLayout(autoGroup);
+
+    m_spinAutosaveMin = new QSpinBox(autoGroup);
+    m_spinAutosaveMin->setRange(0, 30);
+    m_spinAutosaveMin->setSpecialValueText(QStringLiteral("关闭定时保存（仅退出时保存草稿）"));
+    m_spinAutosaveMin->setSuffix(QStringLiteral(" 分钟"));
+    m_spinAutosaveMin->setValue(cfg.autosaveIntervalMin);
+    m_spinAutosaveMin->setToolTip(QStringLiteral("每隔指定分钟自动保存当前 .mwb 工程草稿，防止异常断电丢失剪辑与字幕进度"));
+    autoForm->addRow(QStringLiteral("工程定时自动保存:"), m_spinAutosaveMin);
+
+    m_checkAutoRestoreProject = new QCheckBox(
+        QStringLiteral("启动软件时自动恢复上次未关闭的工程草稿（媒体、分段与字幕）"),
+        autoGroup);
+    m_checkAutoRestoreProject->setChecked(cfg.autoRestoreLastProject);
+    autoForm->addRow(QString(), m_checkAutoRestoreProject);
+
+    m_checkBeepOnQueueDone = new QCheckBox(
+        QStringLiteral("转换队列全部任务完成后播放系统提示音并弹出提醒"),
+        autoGroup);
+    m_checkBeepOnQueueDone->setChecked(cfg.beepOnQueueFinished);
+    autoForm->addRow(QString(), m_checkBeepOnQueueDone);
+
+    m_checkOpenFolderOnQueueDone = new QCheckBox(
+        QStringLiteral("转换队列全部完成后自动打开输出文件夹"),
+        autoGroup);
+    m_checkOpenFolderOnQueueDone->setChecked(cfg.openFolderOnQueueFinished);
+    autoForm->addRow(QString(), m_checkOpenFolderOnQueueDone);
+    namingLayout->addWidget(autoGroup);
+
+    // 5.3 Editing Safety & Recent Files Privacy
+    auto* safetyGroup = new QGroupBox(QStringLiteral("剪辑操作确认与最近打开历史隐私"), tabNamingAuto);
+    auto* safetyForm = new QFormLayout(safetyGroup);
+    safetyForm->setSpacing(6);
+
+    m_checkConfirmDeleteSeg = new QCheckBox(
+        QStringLiteral("删除时间轴橙色选区或分割片段前弹出二次确认提示（防误删）"),
+        safetyGroup);
+    m_checkConfirmDeleteSeg->setChecked(cfg.confirmDeleteSegment);
+    safetyForm->addRow(QString(), m_checkConfirmDeleteSeg);
+
+    m_checkKeepSelAfterExport = new QCheckBox(
+        QStringLiteral("单段立即导出完成后保留时间轴橙色选区标记（便于微调对比）"),
+        safetyGroup);
+    m_checkKeepSelAfterExport->setChecked(cfg.keepSelectionAfterExport);
+    safetyForm->addRow(QString(), m_checkKeepSelAfterExport);
+
+    auto* recentRow = new QHBoxLayout();
+    m_spinRecentLimit = new QSpinBox(safetyGroup);
+    m_spinRecentLimit->setRange(5, 50);
+    m_spinRecentLimit->setSuffix(QStringLiteral(" 条"));
+    m_spinRecentLimit->setMinimumWidth(92);
+    m_spinRecentLimit->setValue(cfg.recentFilesLimit);
+    m_btnClearRecentNow = new QPushButton(
+        QStringLiteral("清空最近打开记录 (%1)").arg(cfg.recentFiles.size()), safetyGroup);
+    m_btnClearRecentNow->setEnabled(!cfg.recentFiles.isEmpty());
+    connect(m_btnClearRecentNow, &QPushButton::clicked, this, [this]() {
+        AppSettings::instance().clearRecentFiles();
+        m_btnClearRecentNow->setText(QStringLiteral("清空最近打开记录 (0)"));
+        m_btnClearRecentNow->setEnabled(false);
+        emit recentFilesCleared();
+        if (m_lblSaveStatus) {
+            m_lblSaveStatus->setText(QStringLiteral("已清空最近打开媒体文件记录"));
+        }
+    });
+    recentRow->addWidget(m_spinRecentLimit);
+    recentRow->addSpacing(8);
+    recentRow->addWidget(m_btnClearRecentNow);
+    recentRow->addStretch(1);
+    safetyForm->addRow(QStringLiteral("最近文件条数上限:"), recentRow);
+
+    namingLayout->addWidget(safetyGroup);
+    namingLayout->addStretch(1);
+
+    addCategoryPage(
+        QStringLiteral("命名与归档"),
+        QStringLiteral("输出命名模板、分目录归档与自动保存"),
+        QStringLiteral("文件命名占位符、按导出类型分目录存放、工程草稿自动保存及队列提醒"),
+        4,
+        tabNamingAuto);
+
+    // ================= Category 6: Shortcuts & Engine Environment =================
+    auto* tabEnv = new QWidget();
+    auto* envLayout = new QVBoxLayout(tabEnv);
+    envLayout->setSpacing(10);
+
+    // 6.1 Shortcut Preset
+    auto* scGroup = new QGroupBox(QStringLiteral("剪辑快捷键方案"), tabEnv);
+    auto* scLayout = new QVBoxLayout(scGroup);
+    scLayout->setSpacing(8);
+
+    auto* scForm = new QFormLayout();
+    m_comboShortcutPreset = new QComboBox(scGroup);
+    m_comboShortcutPreset->addItem(QStringLiteral("默认工作台方案（S 分割 / X 切分选区 / C 裁剪 / Ctrl+M 合并）"),
+                                   static_cast<int>(ShortcutPreset::DefaultWorkbench));
+    m_comboShortcutPreset->addItem(QStringLiteral("剪映专业版习惯（Ctrl+B 分割 / Shift+B 切分 / Q 裁剪 / Ctrl+G 合并）"),
+                                   static_cast<int>(ShortcutPreset::CapCutStyle));
+    m_comboShortcutPreset->addItem(QStringLiteral("Premiere Pro 习惯（Ctrl+K 分割 / Shift+K 切分 / C 裁剪 / Ctrl+M 合并）"),
+                                   static_cast<int>(ShortcutPreset::PremiereStyle));
+    const int scIdx = m_comboShortcutPreset->findData(static_cast<int>(cfg.shortcutPreset));
+    if (scIdx >= 0) m_comboShortcutPreset->setCurrentIndex(scIdx);
+    scForm->addRow(QStringLiteral("键位映射方案:"), m_comboShortcutPreset);
+    scLayout->addLayout(scForm);
+
+    m_lblShortcutSummary = new QLabel(scGroup);
+    m_lblShortcutSummary->setObjectName(QStringLiteral("infoSpecBox"));
+    m_lblShortcutSummary->setWordWrap(true);
+    scLayout->addWidget(m_lblShortcutSummary);
+    envLayout->addWidget(scGroup);
 
     // 4.4 External FFmpeg Engine & Local Hardware Matrix
     auto* hwGroup = new QGroupBox(QStringLiteral("外部 FFmpeg 引擎与本机 GPU 编码环境"), tabEnv);
@@ -973,7 +1275,12 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     envLayout->addWidget(hwGroup);
     envLayout->addStretch(1);
 
-    m_tabs->addTab(wrapScrollable(tabEnv), QStringLiteral("快捷键、工程自动化与环境"));
+    addCategoryPage(
+        QStringLiteral("快捷键与环境"),
+        QStringLiteral("剪辑快捷键方案与本机引擎环境"),
+        QStringLiteral("时间轴键位映射预设、外部 FFmpeg 路径指定、日志保留天数及 GPU 编码器探针"),
+        5,
+        tabEnv);
 
     connect(m_comboShortcutPreset, &QComboBox::currentIndexChanged, this, [this](int) {
         refreshShortcutPresetPreview();
@@ -1018,8 +1325,17 @@ SettingsDialog::SettingsDialog(const WaveformCache& cache, QWidget* parent, int 
     refreshNamingTemplatePreview();
     refreshHardwareEnvMatrix(false);
 
-    m_tabs->setCurrentIndex(std::clamp(initialTab, 0, 3));
-    root->addWidget(m_tabs, 1);
+    connect(m_navList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0 && row < m_pages->count()) {
+            m_pages->setCurrentIndex(row);
+            refreshSidebarVisuals(row);
+        }
+    });
+    const int clampedInit = std::clamp(initialTab, 0, std::max(0, m_pages->count() - 1));
+    m_navList->setCurrentRow(clampedInit);
+    m_pages->setCurrentIndex(clampedInit);
+    refreshSidebarVisuals(clampedInit);
+    root->addWidget(bodyFrame, 1);
 
     // Bottom Footer: Row 1 = Utilities + Dirty Status | Divider | Row 2 = Apply / Save Settings / Cancel
     auto* toolsRow = new QHBoxLayout();
@@ -1285,20 +1601,38 @@ void SettingsDialog::applyConfigToUi(const AppConfig& cfg) {
     m_spinSilenceDb->setValue(cfg.silenceThresholdDb);
     m_spinSilenceMinDur->setValue(cfg.silenceMinDurationSec);
     m_checkHwdec->setChecked(cfg.hwdecEnabled);
+    if (m_checkPitchCorrection) m_checkPitchCorrection->setChecked(cfg.playbackPitchCorrection);
+    if (m_checkAutoPlayOnLoad) m_checkAutoPlayOnLoad->setChecked(cfg.autoPlayOnLoad);
+    if (m_checkDefaultSpectrum) m_checkDefaultSpectrum->setChecked(cfg.realtimeSpectrumEnabled);
     m_checkStereoWave->setChecked(cfg.stereoWaveformEnabled);
     m_checkZeroSnap->setChecked(cfg.zeroCrossingSnap);
     m_checkAutoAddExported->setChecked(cfg.autoAddExportedToLibrary);
     m_checkAutoSelectSingleExported->setChecked(cfg.autoSelectSingleExportedInLibrary);
     m_checkAutoSelectSingleExported->setEnabled(cfg.autoAddExportedToLibrary);
+    if (m_checkAutoLoadCompanionSub) m_checkAutoLoadCompanionSub->setChecked(cfg.autoLoadCompanionSubtitle);
     m_spinCacheLimitMb->setValue(cfg.waveformCacheLimitMb);
     m_editDefaultOutDir->setText(cfg.defaultOutputDir);
     m_checkExportToSourceDir->setChecked(cfg.exportToSourceDir);
+    if (m_comboSnapshotFormat) {
+        const int sIdx = m_comboSnapshotFormat->findData(cfg.snapshotFormat);
+        if (sIdx >= 0) m_comboSnapshotFormat->setCurrentIndex(sIdx);
+    }
+    if (m_checkSnapshotSilentSave) m_checkSnapshotSilentSave->setChecked(cfg.snapshotSilentSave);
+    if (m_editSnapshotDir) m_editSnapshotDir->setText(cfg.snapshotDir);
 
     m_spinAiTimeoutSec->setValue(cfg.aiRequestTimeoutSec);
     const int pmIdx = m_comboProxyMode->findData(static_cast<int>(cfg.networkProxyMode));
     if (pmIdx >= 0) m_comboProxyMode->setCurrentIndex(pmIdx);
     m_editProxyUrl->setText(cfg.customProxyUrl);
     m_editProxyUrl->setEnabled(cfg.networkProxyMode == NetworkProxyMode::Custom);
+    if (m_comboDefaultTargetLang) {
+        const int tlIdx = m_comboDefaultTargetLang->findData(cfg.aiTranslateTargetLang);
+        if (tlIdx >= 0) m_comboDefaultTargetLang->setCurrentIndex(tlIdx);
+    }
+    if (m_spinAsrChunkSec) m_spinAsrChunkSec->setValue(cfg.asrChunkDurationSec);
+    if (m_spinSubMaxChars) m_spinSubMaxChars->setValue(cfg.subtitleMaxLineChars);
+    if (m_spinSubMaxDur) m_spinSubMaxDur->setValue(cfg.subtitleMaxSegDurationSec);
+    if (m_editAiGlossary) m_editAiGlossary->setText(cfg.aiGlossaryPrompt);
 
     m_profiles = cfg.aiProfiles.empty() ? AppSettings::createDefaultAiProfiles() : cfg.aiProfiles;
     populateProfileList(cfg.activeAsrProfileId);
@@ -1320,6 +1654,10 @@ void SettingsDialog::applyConfigToUi(const AppConfig& cfg) {
     if (veIdx >= 0) m_comboDefaultVideoEncoder->setCurrentIndex(veIdx);
     const int confIdx = m_comboDefaultConflict->findData(static_cast<int>(cfg.defaultConflictStrategy));
     if (confIdx >= 0) m_comboDefaultConflict->setCurrentIndex(confIdx);
+    if (m_checkDefaultTwoPassLoudnorm) m_checkDefaultTwoPassLoudnorm->setChecked(cfg.defaultTwoPassLoudnorm);
+    if (m_spinCustomVideoCrf) m_spinCustomVideoCrf->setValue(cfg.customVideoCrf);
+    if (m_spinFfmpegMaxThreads) m_spinFfmpegMaxThreads->setValue(cfg.ffmpegMaxThreads);
+    if (m_checkExportCompanionSrt) m_checkExportCompanionSrt->setChecked(cfg.exportCompanionSrt);
 
     if (m_comboShortcutPreset) {
         const int scIdx = m_comboShortcutPreset->findData(static_cast<int>(cfg.shortcutPreset));
@@ -1329,6 +1667,13 @@ void SettingsDialog::applyConfigToUi(const AppConfig& cfg) {
     if (m_checkAutoRestoreProject) m_checkAutoRestoreProject->setChecked(cfg.autoRestoreLastProject);
     if (m_checkBeepOnQueueDone) m_checkBeepOnQueueDone->setChecked(cfg.beepOnQueueFinished);
     if (m_checkOpenFolderOnQueueDone) m_checkOpenFolderOnQueueDone->setChecked(cfg.openFolderOnQueueFinished);
+    if (m_checkConfirmDeleteSeg) m_checkConfirmDeleteSeg->setChecked(cfg.confirmDeleteSegment);
+    if (m_checkKeepSelAfterExport) m_checkKeepSelAfterExport->setChecked(cfg.keepSelectionAfterExport);
+    if (m_spinRecentLimit) m_spinRecentLimit->setValue(cfg.recentFilesLimit);
+    if (m_btnClearRecentNow) {
+        m_btnClearRecentNow->setText(QStringLiteral("清空最近打开记录 (%1)").arg(cfg.recentFiles.size()));
+        m_btnClearRecentNow->setEnabled(!cfg.recentFiles.isEmpty());
+    }
     if (m_editNameTemplate) m_editNameTemplate->setText(cfg.outputNameTemplate);
     if (m_comboArchiveMode) {
         const int aIdx = m_comboArchiveMode->findData(static_cast<int>(cfg.outputArchiveMode));
@@ -1667,23 +2012,23 @@ AppConfig SettingsDialog::collectSnapshotWithActiveProfile() const {
 }
 
 void SettingsDialog::installDirtyWatchers() {
-    if (!m_tabs) return;
-    for (auto* w : m_tabs->findChildren<QSpinBox*>()) {
+    if (!m_pages) return;
+    for (auto* w : m_pages->findChildren<QSpinBox*>()) {
         connect(w, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { updateDirtyState(); });
     }
-    for (auto* w : m_tabs->findChildren<QDoubleSpinBox*>()) {
+    for (auto* w : m_pages->findChildren<QDoubleSpinBox*>()) {
         connect(w, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { updateDirtyState(); });
     }
-    for (auto* w : m_tabs->findChildren<QCheckBox*>()) {
+    for (auto* w : m_pages->findChildren<QCheckBox*>()) {
         connect(w, &QCheckBox::toggled, this, [this](bool) { updateDirtyState(); });
     }
-    for (auto* w : m_tabs->findChildren<QLineEdit*>()) {
+    for (auto* w : m_pages->findChildren<QLineEdit*>()) {
         connect(w, &QLineEdit::textChanged, this, [this](const QString&) { updateDirtyState(); });
     }
-    for (auto* w : m_tabs->findChildren<QComboBox*>()) {
+    for (auto* w : m_pages->findChildren<QComboBox*>()) {
         connect(w, &QComboBox::currentIndexChanged, this, [this](int) { updateDirtyState(); });
     }
-    for (auto* w : m_tabs->findChildren<QFontComboBox*>()) {
+    for (auto* w : m_pages->findChildren<QFontComboBox*>()) {
         connect(w, &QFontComboBox::currentFontChanged, this, [this](const QFont&) { updateDirtyState(); });
     }
 }
@@ -1822,13 +2167,20 @@ AppConfig SettingsDialog::resultConfig() const {
     cfg.silenceThresholdDb = m_spinSilenceDb->value();
     cfg.silenceMinDurationSec = m_spinSilenceMinDur->value();
     cfg.hwdecEnabled = m_checkHwdec->isChecked();
+    if (m_checkPitchCorrection) cfg.playbackPitchCorrection = m_checkPitchCorrection->isChecked();
+    if (m_checkAutoPlayOnLoad) cfg.autoPlayOnLoad = m_checkAutoPlayOnLoad->isChecked();
+    if (m_checkDefaultSpectrum) cfg.realtimeSpectrumEnabled = m_checkDefaultSpectrum->isChecked();
     cfg.stereoWaveformEnabled = m_checkStereoWave->isChecked();
     cfg.zeroCrossingSnap = m_checkZeroSnap->isChecked();
     cfg.autoAddExportedToLibrary = m_checkAutoAddExported->isChecked();
     cfg.autoSelectSingleExportedInLibrary = m_checkAutoSelectSingleExported->isChecked();
+    if (m_checkAutoLoadCompanionSub) cfg.autoLoadCompanionSubtitle = m_checkAutoLoadCompanionSub->isChecked();
     cfg.waveformCacheLimitMb = m_spinCacheLimitMb->value();
     cfg.defaultOutputDir = m_editDefaultOutDir->text().trimmed();
     cfg.exportToSourceDir = m_checkExportToSourceDir->isChecked();
+    if (m_comboSnapshotFormat) cfg.snapshotFormat = m_comboSnapshotFormat->currentData().toString();
+    if (m_checkSnapshotSilentSave) cfg.snapshotSilentSave = m_checkSnapshotSilentSave->isChecked();
+    if (m_editSnapshotDir) cfg.snapshotDir = m_editSnapshotDir->text().trimmed();
 
     cfg.aiProfiles = m_profiles;
     cfg.activeAsrProfileId = m_comboDefaultAsr->currentData().toString();
@@ -1836,6 +2188,11 @@ AppConfig SettingsDialog::resultConfig() const {
     cfg.aiRequestTimeoutSec = m_spinAiTimeoutSec->value();
     cfg.networkProxyMode = static_cast<NetworkProxyMode>(m_comboProxyMode->currentData().toInt());
     cfg.customProxyUrl = m_editProxyUrl->text().trimmed();
+    if (m_comboDefaultTargetLang) cfg.aiTranslateTargetLang = m_comboDefaultTargetLang->currentData().toString();
+    if (m_spinAsrChunkSec) cfg.asrChunkDurationSec = m_spinAsrChunkSec->value();
+    if (m_spinSubMaxChars) cfg.subtitleMaxLineChars = m_spinSubMaxChars->value();
+    if (m_spinSubMaxDur) cfg.subtitleMaxSegDurationSec = m_spinSubMaxDur->value();
+    if (m_editAiGlossary) cfg.aiGlossaryPrompt = m_editAiGlossary->text().trimmed();
 
     cfg.defaultLoudnessStandard =
         static_cast<LoudnessStandard>(m_comboDefaultLoudness->currentData().toInt());
@@ -1848,6 +2205,10 @@ AppConfig SettingsDialog::resultConfig() const {
         static_cast<VideoEncoderBackend>(m_comboDefaultVideoEncoder->currentData().toInt());
     cfg.defaultConflictStrategy =
         static_cast<ConflictStrategy>(m_comboDefaultConflict->currentData().toInt());
+    if (m_checkDefaultTwoPassLoudnorm) cfg.defaultTwoPassLoudnorm = m_checkDefaultTwoPassLoudnorm->isChecked();
+    if (m_spinCustomVideoCrf) cfg.customVideoCrf = m_spinCustomVideoCrf->value();
+    if (m_spinFfmpegMaxThreads) cfg.ffmpegMaxThreads = m_spinFfmpegMaxThreads->value();
+    if (m_checkExportCompanionSrt) cfg.exportCompanionSrt = m_checkExportCompanionSrt->isChecked();
     cfg.defaultBurnStyle = collectSubtitleStyleFromUi();
 
     if (m_comboShortcutPreset) {
@@ -1857,6 +2218,9 @@ AppConfig SettingsDialog::resultConfig() const {
     if (m_checkAutoRestoreProject) cfg.autoRestoreLastProject = m_checkAutoRestoreProject->isChecked();
     if (m_checkBeepOnQueueDone) cfg.beepOnQueueFinished = m_checkBeepOnQueueDone->isChecked();
     if (m_checkOpenFolderOnQueueDone) cfg.openFolderOnQueueFinished = m_checkOpenFolderOnQueueDone->isChecked();
+    if (m_checkConfirmDeleteSeg) cfg.confirmDeleteSegment = m_checkConfirmDeleteSeg->isChecked();
+    if (m_checkKeepSelAfterExport) cfg.keepSelectionAfterExport = m_checkKeepSelAfterExport->isChecked();
+    if (m_spinRecentLimit) cfg.recentFilesLimit = m_spinRecentLimit->value();
     if (m_editNameTemplate) {
         const QString tpl = m_editNameTemplate->text().trimmed();
         cfg.outputNameTemplate = tpl.isEmpty() ? QStringLiteral("{name}") : tpl;
@@ -2030,6 +2394,34 @@ void SettingsDialog::refreshHardwareEnvMatrix(bool probeHardware) {
              mark(VideoEncoderBackend::NvencHevc, QStringLiteral("HEVC NVENC")),
              mark(VideoEncoderBackend::QsvHevc, QStringLiteral("HEVC QSV")),
              mark(VideoEncoderBackend::AmfHevc, QStringLiteral("HEVC AMF"))));
+}
+
+void SettingsDialog::refreshSidebarVisuals(int activeRow) {
+    if (activeRow >= 0 && activeRow < static_cast<int>(m_categories.size())) {
+        const auto& meta = m_categories[static_cast<std::size_t>(activeRow)];
+        if (m_lblPageTitle) m_lblPageTitle->setText(meta.pageTitle);
+        if (m_lblPageDesc) m_lblPageDesc->setText(meta.pageDesc);
+    }
+    if (!m_navList) return;
+    const bool light = mm::theme::isLight();
+    const QColor normalCol = mm::theme::iconNormalColor(light);
+    const QColor activeCol = light ? QColor(QStringLiteral("#1E5FAF")) : QColor(QStringLiteral("#60A5FA"));
+
+    for (int i = 0; i < m_navList->count() && i < static_cast<int>(m_categories.size()); ++i) {
+        QListWidgetItem* item = m_navList->item(i);
+        if (!item) continue;
+        const QColor col = (i == activeRow) ? activeCol : normalCol;
+        const int kind = m_categories[static_cast<std::size_t>(i)].iconKind;
+        switch (kind) {
+        case 0: item->setIcon(mm::icons::settings(col)); break;
+        case 1: item->setIcon(mm::icons::aiSparkle(col)); break;
+        case 2: item->setIcon(mm::icons::audioWave(col)); break;
+        case 3: item->setIcon(mm::icons::subtitles(col)); break;
+        case 4: item->setIcon(mm::icons::folder(col)); break;
+        case 5:
+        default: item->setIcon(mm::icons::tune(col)); break;
+        }
+    }
 }
 
 } // namespace mm

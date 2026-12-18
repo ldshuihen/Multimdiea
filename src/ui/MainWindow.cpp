@@ -9,6 +9,7 @@
 #include "StudioSplitter.hpp"
 #include "SubtitleDialog.hpp"
 #include "ThemePalette.hpp"
+#include "VideoMergeDialog.hpp"
 #include "WaveformWidget.hpp"
 #include "core/AppLogger.hpp"
 #include "core/AppSettings.hpp"
@@ -55,6 +56,7 @@
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QThreadPool>
+#include <QTime>
 #include <QToolBar>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -238,8 +240,11 @@ void MainWindow::refreshThemeIcons(bool light) {
     if (m_btnImportDir) m_btnImportDir->setIcon(mm::icons::folder(normalCol));
     if (m_btnOpenProj) m_btnOpenProj->setIcon(mm::icons::projectOpen(normalCol));
     if (m_btnSaveProj) m_btnSaveProj->setIcon(mm::icons::projectSave(normalCol));
-    if (m_btnTopVideoToAudio) m_btnTopVideoToAudio->setIcon(mm::icons::audioWave(onAccentCol));
-    if (m_btnSubtitle) m_btnSubtitle->setIcon(mm::icons::aiSparkle(normalCol));
+    if (m_btnTopVideoToAudio) m_btnTopVideoToAudio->setIcon(mm::icons::audioWave(normalCol));
+    if (m_btnTopMergeVideos) m_btnTopMergeVideos->setIcon(mm::icons::mergeVideos(normalCol));
+    if (m_btnTopMergeAudios) m_btnTopMergeAudios->setIcon(mm::icons::mergeAudios(normalCol));
+    if (m_btnSubtitle) m_btnSubtitle->setIcon(mm::icons::aiSparkle(
+        light ? QColor(QStringLiteral("#1E5FAF")) : QColor(QStringLiteral("#60A5FA"))));
     if (m_btnThemeToggle) {
         m_btnThemeToggle->setIcon(mm::icons::themeToggle(
             light ? QColor(QStringLiteral("#4f46e5")) : QColor(QStringLiteral("#fbbf24"))));
@@ -455,6 +460,12 @@ void MainWindow::setupMenus() {
 
     QMenu* toolsMenu = menuBar()->addMenu(QStringLiteral("工具(&T)"));
     toolsMenu->addAction(QStringLiteral("视频转音频快捷导出..."), this, &MainWindow::onQuickVideoToAudio);
+    toolsMenu->addAction(QStringLiteral("合并多个视频为一个视频..."), this, [this]() {
+        onMergeVideosRequested();
+    });
+    toolsMenu->addAction(QStringLiteral("合并多个音频为一条音频..."), this, [this]() {
+        onMergeAudiosRequested();
+    });
     toolsMenu->addAction(QStringLiteral("静音自动分段检测..."), this, &MainWindow::onRunSilenceDetection);
     toolsMenu->addAction(QStringLiteral("检测当前音频响度报告 (EBU R128 LUFS / dBTP)..."),
                          this, &MainWindow::onAnalyzeAudioLoudness);
@@ -605,10 +616,19 @@ void MainWindow::setupUi() {
     toolbar->addWidget(m_btnSaveProj);
     toolbar->addSeparator();
 
-    m_btnTopVideoToAudio = new QPushButton(mm::icons::audioWave(mm::theme::iconOnAccentColor()), QStringLiteral("视频转音频"), this);
-    m_btnTopVideoToAudio->setObjectName(QStringLiteral("accentButton"));
+    m_btnTopVideoToAudio = new QPushButton(mm::icons::audioWave(), QStringLiteral("视频转音频"), this);
+    m_btnTopVideoToAudio->setObjectName(QStringLiteral("toolbarFeatureBtn"));
     m_btnTopVideoToAudio->setIconSize(QSize(14, 14));
+    m_btnTopMergeVideos = new QPushButton(mm::icons::mergeVideos(), QStringLiteral("合并视频"), this);
+    m_btnTopMergeVideos->setObjectName(QStringLiteral("toolbarFeatureBtn"));
+    m_btnTopMergeVideos->setIconSize(QSize(14, 14));
+    m_btnTopMergeVideos->setToolTip(QStringLiteral("将已导入的多个视频（或新选多个视频）按顺序无缝合并为一个完整视频"));
+    m_btnTopMergeAudios = new QPushButton(mm::icons::mergeAudios(), QStringLiteral("合并音频"), this);
+    m_btnTopMergeAudios->setObjectName(QStringLiteral("toolbarFeatureBtn"));
+    m_btnTopMergeAudios->setIconSize(QSize(14, 14));
+    m_btnTopMergeAudios->setToolTip(QStringLiteral("将已导入的多个音频（或音轨）按顺序合并为一条完整音频（支持交叉淡化过渡）"));
     m_btnSubtitle = new QPushButton(mm::icons::aiSparkle(), QStringLiteral("AI 转字幕"), this);
+    m_btnSubtitle->setObjectName(QStringLiteral("toolbarFeatureBtn"));
     m_btnSubtitle->setIconSize(QSize(14, 14));
     m_btnThemeToggle = new QPushButton(mm::icons::themeToggle(), QStringLiteral("浅色"), this);
     m_btnThemeToggle->setIconSize(QSize(14, 14));
@@ -616,6 +636,8 @@ void MainWindow::setupUi() {
     m_btnSettings->setIconSize(QSize(14, 14));
 
     toolbar->addWidget(m_btnTopVideoToAudio);
+    toolbar->addWidget(m_btnTopMergeVideos);
+    toolbar->addWidget(m_btnTopMergeAudios);
     toolbar->addWidget(m_btnSubtitle);
     toolbar->addSeparator();
     toolbar->addWidget(m_btnThemeToggle);
@@ -628,6 +650,7 @@ void MainWindow::setupUi() {
 
     m_lblHeaderInfo = new QLabel(QStringLiteral("未加载媒体文件"), this);
     m_lblHeaderInfo->setObjectName(QStringLiteral("headerMediaPill"));
+    m_lblHeaderInfo->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     toolbar->addWidget(m_lblHeaderInfo);
 
     connect(m_btnImportFiles, &QPushButton::clicked, this, &MainWindow::onImportFiles);
@@ -698,9 +721,10 @@ void MainWindow::setupUi() {
     m_comboVideoAspect->addItem(QStringLiteral("铺满裁切"), QStringLiteral("fill"));
     m_comboVideoAspect->setToolTip(QStringLiteral("切换视频画面显示比例或铺满模式"));
 
-    m_btnVideoRotate = makeStageBtn(QStringLiteral("旋转"), QStringLiteral("顺时针旋转视频画面 90°（适合校正竖屏/倒置素材）"));
+    m_btnVideoRotate = makeStageBtn(QStringLiteral("旋转 90°"), QStringLiteral("顺时针旋转视频画面 90°（适合校正竖屏/倒置素材）"));
     m_btnVideoRotate->setIcon(mm::icons::rotateCw());
     m_btnVideoRotate->setIconSize(QSize(12, 12));
+    m_btnVideoRotate->setMinimumWidth(72);
     m_btnVideoSnapshot = makeStageBtn(QStringLiteral("截图"), QStringLiteral("截取当前原生分辨率无字幕视频帧保存为 PNG/JPG"));
     m_btnVideoSnapshot->setIcon(mm::icons::camera());
     m_btnVideoSnapshot->setIconSize(QSize(12, 12));
@@ -953,7 +977,7 @@ void MainWindow::setupUi() {
     m_btnToggleTimeline->setToolTip(QStringLiteral("展开或收起下方音频时间轴 (Ctrl+T)"));
 
     m_lblTimelineSelection = new QLabel(
-        QStringLiteral("多轨时间轴：框选后「切分选区(X)」或红线处「分割(S)」拆段，再合并、裁剪或删段"),
+        QStringLiteral("多轨时间轴 · 选区(X) / 分割(S) / 裁剪(C) / 删段(Del)"),
         waveHeader);
     m_lblTimelineSelection->setMinimumWidth(120);
 
@@ -1143,6 +1167,7 @@ void MainWindow::setupUi() {
         m_btnVideoRotate->setText(m_videoRotateDeg == 0
                                       ? QStringLiteral("旋转 90°")
                                       : QStringLiteral("旋转 %1°").arg(m_videoRotateDeg));
+        m_btnVideoRotate->updateGeometry();
         if (m_exportPanel) {
             m_exportPanel->setVideoRotateDegrees(m_videoRotateDeg);
         }
@@ -1229,6 +1254,12 @@ void MainWindow::setupUi() {
     connect(m_btnPause, &QPushButton::clicked, this, triggerPause);
     connect(m_btnStop, &QPushButton::clicked, this, triggerStop);
     connect(m_btnTopVideoToAudio, &QPushButton::clicked, this, &MainWindow::onQuickVideoToAudio);
+    connect(m_btnTopMergeVideos, &QPushButton::clicked, this, [this]() {
+        onMergeVideosRequested();
+    });
+    connect(m_btnTopMergeAudios, &QPushButton::clicked, this, [this]() {
+        onMergeAudiosRequested();
+    });
 
     // Seek Slider scrubbing
     m_seekThrottleTimer.start();
@@ -1754,6 +1785,10 @@ void MainWindow::connectSignals() {
                                                  : ExportMode::SpliceFilesAudio);
                 statusBar()->showMessage(QStringLiteral("已将「%1」加入多文件拼接列表").arg(asset.fileName), 4000);
             });
+    connect(m_leftPanel, &MediaQueuePanel::mergeVideosRequested,
+            this, &MainWindow::onMergeVideosRequested);
+    connect(m_leftPanel, &MediaQueuePanel::mergeAudiosRequested,
+            this, &MainWindow::onMergeAudiosRequested);
     connect(m_leftPanel, &MediaQueuePanel::batchEnqueueRequested,
             this, &MainWindow::onBatchEnqueueRequested);
     connect(m_leftPanel, &MediaQueuePanel::cancelTaskRequested,
@@ -1875,8 +1910,28 @@ void MainWindow::connectSignals() {
                     statusBar()->showMessage(QStringLiteral("媒体库为空，请先导入音视频文件"), 3500);
                     return;
                 }
-                m_exportPanel->setSpliceSourcesFromAssets(libAssets);
-                statusBar()->showMessage(QStringLiteral("已将媒体库 %1 个文件全部导入拼接列表").arg(libAssets.size()), 4000);
+                const ExportMode curMode = m_exportPanel->currentExportMode();
+                std::vector<MediaAsset> filtered;
+                for (const auto& a : libAssets) {
+                    if (curMode == ExportMode::SpliceFilesVideo) {
+                        if (a.kind == MediaKind::Video) filtered.push_back(a);
+                    } else if (curMode == ExportMode::SpliceFilesAudio) {
+                        if (a.hasAudio) filtered.push_back(a);
+                    } else {
+                        filtered.push_back(a);
+                    }
+                }
+                if (filtered.empty()) {
+                    statusBar()->showMessage(
+                        curMode == ExportMode::SpliceFilesVideo
+                            ? QStringLiteral("当前媒体库中没有可拼接的视频文件")
+                            : QStringLiteral("当前媒体库中没有含音轨的文件"),
+                        4000);
+                    return;
+                }
+                m_exportPanel->setSpliceSourcesFromAssets(filtered);
+                statusBar()->showMessage(
+                    QStringLiteral("已将媒体库 %1 个兼容文件导入拼接列表").arg(filtered.size()), 4000);
             });
     connect(m_exportPanel, &ExportPanel::openDeliverySettingsRequested, this, [this]() {
         openSettingsAtTab(2);
@@ -1965,15 +2020,56 @@ void MainWindow::connectSignals() {
             }
         }
         const bool wasSingleImmediate = m_singleImmediateTaskIds.contains(task.taskId);
-        if (task.status == TaskStatus::Completed || task.status == TaskStatus::Cancelled) {
+        const bool forceAutoLoad = m_forceAutoLoadTaskIds.contains(task.taskId);
+        if (task.status == TaskStatus::Completed || task.status == TaskStatus::Cancelled || task.status == TaskStatus::Failed) {
             m_singleImmediateTaskIds.remove(task.taskId);
+            m_forceAutoLoadTaskIds.remove(task.taskId);
         }
         if (task.status == TaskStatus::Completed) {
             const AppConfig& cfg = AppSettings::instance().config();
-            if (cfg.autoAddExportedToLibrary &&
+            if (cfg.exportCompanionSrt && !m_workbenchSubtitles.empty() &&
+                QFileInfo::exists(task.outputPath) &&
+                (task.preset.exportMode == ExportMode::VideoTrimCopy ||
+                 task.preset.exportMode == ExportMode::VideoMuxAudio ||
+                 task.preset.exportMode == ExportMode::VideoBurnSubtitles ||
+                 task.preset.exportMode == ExportMode::VideoSoftSubtitles ||
+                 task.preset.exportMode == ExportMode::VideoTranscodeTransform)) {
+                const QFileInfo outFi(task.outputPath);
+                const QString companionSrt = QDir(outFi.absolutePath())
+                                                 .filePath(outFi.completeBaseName() + QStringLiteral(".srt"));
+                std::vector<SubtitleSegment> subsOut = m_workbenchSubtitles;
+                if (task.preset.clip.enabled && task.preset.clip.endSec > task.preset.clip.startSec + 0.05) {
+                    const double cs = task.preset.clip.startSec;
+                    const double ce = task.preset.clip.endSec;
+                    std::vector<SubtitleSegment> clipped;
+                    for (auto s : m_workbenchSubtitles) {
+                        if (s.endSec <= cs || s.startSec >= ce) continue;
+                        s.startSec = std::max(0.0, s.startSec - cs);
+                        s.endSec = std::max(s.startSec + 0.1, std::min(ce, s.endSec) - cs);
+                        s.index = static_cast<int>(clipped.size()) + 1;
+                        clipped.push_back(std::move(s));
+                    }
+                    subsOut = std::move(clipped);
+                }
+                if (!subsOut.empty()) {
+                    QFile sf(companionSrt);
+                    if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                        sf.write(SpeechTranscriber::formatAsSrt(subsOut).toUtf8());
+                    }
+                }
+            }
+            if (wasSingleImmediate && !cfg.keepSelectionAfterExport && m_waveformWidget) {
+                ClipRegion cleared = m_waveformWidget->clipRegion();
+                if (cleared.enabled) {
+                    cleared.enabled = false;
+                    m_waveformWidget->setClipRegion(cleared);
+                    onClipRegionChanged(cleared);
+                }
+            }
+            if ((cfg.autoAddExportedToLibrary || forceAutoLoad) &&
                 task.preset.exportMode != ExportMode::VideoToGif &&
                 QFileInfo::exists(task.outputPath)) {
-                const bool selectAndLoad = wasSingleImmediate && cfg.autoSelectSingleExportedInLibrary;
+                const bool selectAndLoad = forceAutoLoad || (wasSingleImmediate && cfg.autoSelectSingleExportedInLibrary);
                 loadOutputFileIntoLibrary(
                     task.outputPath,
                     selectAndLoad,
@@ -2013,6 +2109,8 @@ void MainWindow::applyAppSettings() {
         m_btnFwd5->setToolTip(QStringLiteral("快进 %1 秒 (Shift+→)").arg(m_seekStepSec));
     }
     m_mpvWidget->setHardwareDecoding(cfg.hwdecEnabled);
+    m_mpvWidget->setPitchCorrection(cfg.playbackPitchCorrection);
+    rebuildRecentMenu();
     m_waveExtractor.setCacheLimitMb(cfg.waveformCacheLimitMb);
     m_refWaveExtractor.setCacheLimitMb(cfg.waveformCacheLimitMb);
     m_waveformWidget->setStereoMode(cfg.stereoWaveformEnabled);
@@ -2279,6 +2377,12 @@ void MainWindow::onAssetRemoved(const QString& assetId) {
         m_spectrumWidget->setHasAudio(false);
         m_exportPanel->setActiveAsset(std::nullopt);
         m_lblHeaderInfo->setText(QStringLiteral("未加载媒体文件"));
+        m_lblHeaderInfo->adjustSize();
+        m_lblHeaderInfo->updateGeometry();
+        if (m_mainToolBar && m_mainToolBar->layout()) {
+            m_mainToolBar->layout()->invalidate();
+            m_mainToolBar->layout()->activate();
+        }
         m_isPaused = true;
         m_positionSec = 0.0;
         m_durationSec = 0.0;
@@ -2512,6 +2616,12 @@ void MainWindow::activateAsset(const MediaAsset& asset) {
         info << QStringLiteral("无音轨");
     }
     m_lblHeaderInfo->setText(info.join(QStringLiteral("  |  ")));
+    m_lblHeaderInfo->adjustSize();
+    m_lblHeaderInfo->updateGeometry();
+    if (m_mainToolBar && m_mainToolBar->layout()) {
+        m_mainToolBar->layout()->invalidate();
+        m_mainToolBar->layout()->activate();
+    }
 
     const bool isVideo = (asset.kind == MediaKind::Video);
     m_stageStack->setCurrentIndex(isVideo ? 0 : 1);
@@ -2538,10 +2648,15 @@ void MainWindow::activateAsset(const MediaAsset& asset) {
     if (m_btnTimelinePreview) m_btnTimelinePreview->setChecked(false);
     m_spectrumWidget->setHasAudio(asset.hasAudio);
 
-    m_mpvWidget->loadFile(asset.filePath, isVideo);
+    const auto& curCfg = AppSettings::instance().config();
+    m_mpvWidget->loadFile(asset.filePath, isVideo, curCfg.autoPlayOnLoad);
+    m_mpvWidget->setPitchCorrection(curCfg.playbackPitchCorrection);
     m_videoRotateDeg = 0;
     m_mpvWidget->setVideoRotate(0);
-    if (m_btnVideoRotate) m_btnVideoRotate->setText(QStringLiteral("旋转 90°"));
+    if (m_btnVideoRotate) {
+        m_btnVideoRotate->setText(QStringLiteral("旋转 90°"));
+        m_btnVideoRotate->updateGeometry();
+    }
     if (m_exportPanel) m_exportPanel->setVideoRotateDegrees(0);
     if (m_comboVideoAspect) {
         m_mpvWidget->setAspectMode(m_comboVideoAspect->currentData().toString());
@@ -2557,6 +2672,20 @@ void MainWindow::activateAsset(const MediaAsset& asset) {
         m_pendingInitialSubPath.clear();
         const auto segs = SpeechTranscriber::parseSubtitleFile(sub);
         applyWorkbenchSubtitles(segs, sub);
+    } else if (isVideo && curCfg.autoLoadCompanionSubtitle) {
+        const QFileInfo afi(asset.filePath);
+        const QDir adir = afi.absoluteDir();
+        const QString base = afi.completeBaseName();
+        for (const QString& ext : {QStringLiteral("srt"), QStringLiteral("ass"), QStringLiteral("vtt")}) {
+            const QString cand = adir.filePath(QStringLiteral("%1.%2").arg(base, ext));
+            if (QFileInfo::exists(cand)) {
+                const auto segs = SpeechTranscriber::parseSubtitleFile(cand);
+                if (!segs.empty()) {
+                    applyWorkbenchSubtitles(segs, cand);
+                }
+                break;
+            }
+        }
     }
 
     if (asset.hasAudio) {
@@ -2731,46 +2860,7 @@ void MainWindow::enqueueAssets(const std::vector<MediaAsset>& assets, bool switc
     }
     if (basePreset.exportMode == ExportMode::SpliceFilesAudio ||
         basePreset.exportMode == ExportMode::SpliceFilesVideo) {
-        if (basePreset.spliceSources.size() < 2) {
-            QMessageBox::warning(this, QStringLiteral("待拼接文件不足"),
-                                 QStringLiteral("请先在右侧「多文件顺序拼接工作台」中添加至少 2 个待拼接文件。"));
-            return;
-        }
-        MediaAsset synthAsset;
-        synthAsset.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        synthAsset.filePath = basePreset.spliceSources.front().filePath;
-        synthAsset.fileName = QFileInfo(synthAsset.filePath).fileName();
-        synthAsset.kind = (basePreset.exportMode == ExportMode::SpliceFilesVideo)
-                              ? MediaKind::Video
-                              : MediaKind::Audio;
-        synthAsset.hasAudio = true;
-
-        QSet<QString> reservedPaths;
-        for (const auto& existing : m_queueMgr.tasks()) {
-            if (existing.status == TaskStatus::Queued || existing.status == TaskStatus::Running) {
-                reservedPaths.insert(QDir::cleanPath(existing.outputPath));
-            }
-        }
-
-        ConvertTask spliceTask;
-        spliceTask.assetId = synthAsset.id;
-        spliceTask.sourcePath = synthAsset.filePath;
-        spliceTask.sourceName = QStringLiteral("%1 等 %2 个文件拼接")
-                                    .arg(synthAsset.fileName)
-                                    .arg(basePreset.spliceSources.size());
-        spliceTask.preset = basePreset;
-        spliceTask.outputPath = TranscodeQueueManager::resolveFinalOutputPath(synthAsset, basePreset, reservedPaths);
-        double totalDur = 0.0;
-        for (const auto& sp : basePreset.spliceSources) {
-            totalDur += std::max(0.0, sp.durationSec);
-        }
-        spliceTask.expectedDurationSec = totalDur;
-        if (isSingleImmediate) {
-            m_singleImmediateTaskIds.insert(spliceTask.taskId);
-        }
-        m_queueMgr.enqueueTasks({spliceTask});
-        if (switchToQueue) m_leftPanel->switchToQueueTab();
-        statusBar()->showMessage(QStringLiteral("已开始多文件拼接导出：%1").arg(spliceTask.outputPath), 6000);
+        enqueueSplicePreset(basePreset, isSingleImmediate, false);
         return;
     }
 
@@ -2857,6 +2947,192 @@ void MainWindow::enqueueAssets(const std::vector<MediaAsset>& assets, bool switc
     QString msg = QStringLiteral("已加入 %1 个转换任务").arg(newTasks.size());
     if (skippedCount > 0) msg += QStringLiteral("（跳过 %1 个不适用文件）").arg(skippedCount);
     statusBar()->showMessage(msg, 5000);
+}
+
+void MainWindow::enqueueSplicePreset(const TranscodePreset& preset,
+                                     bool isSingleImmediate,
+                                     bool forceAutoLoadToLibrary) {
+    if (preset.spliceSources.size() < 2) {
+        QMessageBox::warning(this, QStringLiteral("待拼接文件不足"),
+                             QStringLiteral("请先添加至少 2 个待合并的音视频文件。"));
+        return;
+    }
+    MediaAsset synthAsset;
+    synthAsset.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    synthAsset.filePath = preset.spliceSources.front().filePath;
+    synthAsset.fileName = QFileInfo(synthAsset.filePath).fileName();
+    synthAsset.kind = (preset.exportMode == ExportMode::SpliceFilesVideo)
+                          ? MediaKind::Video
+                          : MediaKind::Audio;
+    synthAsset.hasAudio = true;
+
+    QSet<QString> reservedPaths;
+    for (const auto& existing : m_queueMgr.tasks()) {
+        if (existing.status == TaskStatus::Queued || existing.status == TaskStatus::Running) {
+            reservedPaths.insert(QDir::cleanPath(existing.outputPath));
+        }
+    }
+
+    ConvertTask spliceTask;
+    spliceTask.assetId = synthAsset.id;
+    spliceTask.sourcePath = synthAsset.filePath;
+    spliceTask.sourceName = QStringLiteral("%1 等 %2 个文件合并")
+                                .arg(synthAsset.fileName)
+                                .arg(preset.spliceSources.size());
+    spliceTask.preset = preset;
+    spliceTask.outputPath = TranscodeQueueManager::resolveFinalOutputPath(synthAsset, preset, reservedPaths);
+    double totalDur = 0.0;
+    for (const auto& sp : preset.spliceSources) {
+        totalDur += std::max(0.0, sp.durationSec);
+    }
+    spliceTask.expectedDurationSec = totalDur;
+    if (isSingleImmediate) {
+        m_singleImmediateTaskIds.insert(spliceTask.taskId);
+    }
+    if (forceAutoLoadToLibrary) {
+        m_forceAutoLoadTaskIds.insert(spliceTask.taskId);
+    }
+    m_queueMgr.enqueueTasks({spliceTask});
+    m_leftPanel->switchToQueueTab();
+    statusBar()->showMessage(QStringLiteral("已开始多文件合并导出：%1").arg(spliceTask.outputPath), 6000);
+}
+
+void MainWindow::onMergeVideosRequested(const std::vector<MediaAsset>& preferredVideos) {
+    runMergeWorkflow(false, preferredVideos);
+}
+
+void MainWindow::onMergeAudiosRequested(const std::vector<MediaAsset>& preferredAudios) {
+    runMergeWorkflow(true, preferredAudios);
+}
+
+void MainWindow::runMergeWorkflow(bool audioMerge, const std::vector<MediaAsset>& preferredItems) {
+    const auto kind = audioMerge ? VideoMergeDialog::MergeKind::Audio : VideoMergeDialog::MergeKind::Video;
+    auto acceptsItem = [audioMerge](const MediaAsset& a) {
+        return audioMerge ? a.hasAudio : (a.kind == MediaKind::Video);
+    };
+
+    std::vector<MediaAsset> allLibraryPool;
+    if (m_leftPanel) {
+        if (audioMerge) {
+            for (const auto& a : m_leftPanel->libraryAudios()) {
+                allLibraryPool.push_back(a);
+            }
+            for (const auto& a : m_leftPanel->assets()) {
+                if (a.kind != MediaKind::Audio && a.hasAudio) {
+                    allLibraryPool.push_back(a);
+                }
+            }
+        } else {
+            allLibraryPool = m_leftPanel->libraryVideos();
+        }
+    }
+
+    std::vector<MediaAsset> initialItems;
+    for (const auto& item : preferredItems) {
+        if (acceptsItem(item)) initialItems.push_back(item);
+    }
+    if (initialItems.size() < 2 && m_leftPanel) {
+        std::vector<MediaAsset> selectedMatching;
+        for (const auto& s : m_leftPanel->selectedAssets()) {
+            if (acceptsItem(s)) selectedMatching.push_back(s);
+        }
+        if (selectedMatching.size() >= 2) {
+            initialItems = std::move(selectedMatching);
+        } else {
+            initialItems = audioMerge ? m_leftPanel->libraryAudios() : allLibraryPool;
+        }
+    }
+
+    if (initialItems.size() < 2) {
+        const QStringList picked = QFileDialog::getOpenFileNames(
+            this,
+            audioMerge ? QStringLiteral("导入并选择至少 2 个待合并的音频文件")
+                       : QStringLiteral("导入并选择至少 2 个待合并的视频文件"),
+            {},
+            audioMerge
+                ? QStringLiteral("音频文件 (*.mp3 *.wav *.flac *.aac *.m4a *.ogg *.opus *.wma *.mp4 *.mkv *.mov);;所有文件 (*.*)")
+                : QStringLiteral("视频文件 (*.mp4 *.mkv *.mov *.avi *.webm *.flv *.ts *.m4v *.wmv);;所有文件 (*.*)"));
+        if (picked.isEmpty()) return;
+
+        statusBar()->showMessage(QStringLiteral("正在解析待合并的 %1 个媒体文件...").arg(picked.size()));
+        QPointer<MainWindow> self(this);
+        QThreadPool::globalInstance()->start([self, picked, initialItems, audioMerge]() mutable {
+            QList<ProbeResult> probed;
+            for (const QString& p : picked) {
+                probed.append(MediaProbe::probeFile(p));
+            }
+            QMetaObject::invokeMethod(qApp, [self, probed, initialItems, audioMerge]() mutable {
+                if (!self) return;
+                for (const ProbeResult& res : probed) {
+                    if (!res.success) continue;
+                    self->m_assetMap.insert(res.asset.id, res.asset);
+                    if (!res.coverArt.isNull()) self->m_coverMap.insert(res.asset.id, res.coverArt);
+                    AppSettings::instance().addRecentFile(res.asset.filePath);
+                    self->m_leftPanel->addOrSelectAsset(res.asset, false, res.coverArt);
+                    const bool ok = audioMerge ? res.asset.hasAudio : (res.asset.kind == MediaKind::Video);
+                    if (ok) {
+                        const bool dup = std::any_of(initialItems.begin(), initialItems.end(), [&](const MediaAsset& e) {
+                            return e.filePath == res.asset.filePath;
+                        });
+                        if (!dup) initialItems.push_back(res.asset);
+                    }
+                }
+                self->rebuildRecentMenu();
+                if (initialItems.size() < 2) {
+                    QMessageBox::information(
+                        self,
+                        audioMerge ? QStringLiteral("音频数量不足") : QStringLiteral("视频数量不足"),
+                        audioMerge ? QStringLiteral("至少需要 2 个含音轨的音频文件才可执行多音频合并。")
+                                   : QStringLiteral("至少需要 2 个有效视频文件才可执行多视频合并。"));
+                    return;
+                }
+                self->runMergeWorkflow(audioMerge, initialItems);
+            }, Qt::QueuedConnection);
+        });
+        return;
+    }
+
+    VideoMergeDialog dlg(initialItems, allLibraryPool, m_exportPanel->buildPreset(), this, kind);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    for (const MediaAsset& extra : dlg.newlyProbedAssets()) {
+        m_assetMap.insert(extra.id, extra);
+        AppSettings::instance().addRecentFile(extra.filePath);
+        m_leftPanel->addOrSelectAsset(extra, false);
+    }
+    if (!dlg.newlyProbedAssets().isEmpty()) {
+        rebuildRecentMenu();
+    }
+
+    const TranscodePreset mergePreset = dlg.buildMergePreset();
+    if (mergePreset.spliceSources.size() < 2) return;
+
+    if (dlg.resultAction() == VideoMergeDialog::ResultAction::SendToPanel) {
+        m_exportPanel->setSpliceSourcesFromAssets(dlg.orderedItems());
+        if (audioMerge) {
+            m_exportPanel->applySpliceAudioOptions(
+                mergePreset.format,
+                mergePreset.bitrateKbps,
+                mergePreset.sampleRate,
+                mergePreset.segmentCrossfadeSec,
+                mergePreset.normalizeLoudness);
+            m_exportPanel->setExportMode(ExportMode::SpliceFilesAudio);
+        } else {
+            m_exportPanel->applySpliceResolutionAndFps(
+                mergePreset.targetVideoWidth, mergePreset.targetVideoHeight, mergePreset.targetVideoFps);
+            m_exportPanel->setExportMode(ExportMode::SpliceFilesVideo);
+        }
+        if (m_actToggleRightPanel && !m_actToggleRightPanel->isChecked()) {
+            m_actToggleRightPanel->setChecked(true);
+        }
+        statusBar()->showMessage(
+            QStringLiteral("已将 %1 个待合并%2填入右侧拼接面板，确认参数后点「立即开始导出」即可")
+                .arg(mergePreset.spliceSources.size())
+                .arg(audioMerge ? QStringLiteral("音频") : QStringLiteral("视频")),
+            6000);
+    } else if (dlg.resultAction() == VideoMergeDialog::ResultAction::ExportNow) {
+        enqueueSplicePreset(mergePreset, true, dlg.autoLoadMergedToLibrary());
+    }
 }
 
 void MainWindow::onExportAllMarkersRequested() {
@@ -3088,6 +3364,10 @@ void MainWindow::openSettingsAtTab(int initialTab) {
     connect(&dlg, &SettingsDialog::cacheCleared, this, [this]() {
         statusBar()->showMessage(QStringLiteral("已清空声波缓存目录"), 4000);
     });
+    connect(&dlg, &SettingsDialog::recentFilesCleared, this, [this]() {
+        rebuildRecentMenu();
+        statusBar()->showMessage(QStringLiteral("已清空最近打开文件历史记录"), 4000);
+    });
     connect(&dlg, &SettingsDialog::settingsApplied, this, [this](const AppConfig&) {
         applyAppSettings();
         statusBar()->showMessage(QStringLiteral("系统设置已保存并立即生效"), 4000);
@@ -3125,11 +3405,36 @@ void MainWindow::onCaptureFrameSnapshot() {
     const QImage img = m_mpvWidget->captureCurrentFrame();
     if (img.isNull()) return;
 
+    const AppConfig& cfg = AppSettings::instance().config();
     const QFileInfo fi(m_activeAsset->filePath);
-    const QString defaultImg = QDir(fi.absolutePath()).filePath(
-        QStringLiteral("%1_frame.png").arg(fi.completeBaseName()));
+    const QString fmtExt = (cfg.snapshotFormat == QStringLiteral("jpg")) ? QStringLiteral("jpg") : QStringLiteral("png");
+    const QString targetDir = (!cfg.snapshotDir.isEmpty() && QFileInfo::exists(cfg.snapshotDir))
+        ? cfg.snapshotDir
+        : (!cfg.snapshotDir.isEmpty() ? cfg.snapshotDir : fi.absolutePath());
+    if (!targetDir.isEmpty()) {
+        QDir().mkpath(targetDir);
+    }
+
+    if (cfg.snapshotSilentSave) {
+        const QString stamp = QTime::currentTime().toString(QStringLiteral("HHmmss_zzz"));
+        const QString autoPath = QDir(targetDir).filePath(
+            QStringLiteral("%1_frame_%2.%3").arg(fi.completeBaseName(), stamp, fmtExt));
+        const char* fmtName = (fmtExt == QStringLiteral("jpg")) ? "JPEG" : "PNG";
+        const int qual = (fmtExt == QStringLiteral("jpg")) ? 92 : -1;
+        if (img.save(autoPath, fmtName, qual)) {
+            statusBar()->showMessage(QStringLiteral("视频截图已静默保存：%1").arg(autoPath), 5000);
+            showToast(QStringLiteral("已静默保存截图：%1").arg(QFileInfo(autoPath).fileName()), ToastLevel::Success);
+        }
+        return;
+    }
+
+    const QString defaultImg = QDir(targetDir).filePath(
+        QStringLiteral("%1_frame.%2").arg(fi.completeBaseName(), fmtExt));
+    const QString filters = (fmtExt == QStringLiteral("jpg"))
+        ? QStringLiteral("JPEG 图片 (*.jpg);;PNG 图片 (*.png)")
+        : QStringLiteral("PNG 图片 (*.png);;JPEG 图片 (*.jpg)");
     const QString savePath = QFileDialog::getSaveFileName(
-        this, QStringLiteral("保存视频截图"), defaultImg, QStringLiteral("PNG 图片 (*.png);;JPEG 图片 (*.jpg)"));
+        this, QStringLiteral("保存视频截图"), defaultImg, filters);
     if (!savePath.isEmpty() && img.save(savePath)) {
         statusBar()->showMessage(QStringLiteral("视频截图已保存：%1").arg(savePath), 5000);
     }
@@ -3856,6 +4161,16 @@ void MainWindow::onTimelineDeleteSelection() {
     if (!m_activeAsset || !m_activeAsset->hasAudio) return;
     const ClipRegion clip = m_waveformWidget->clipRegion();
     if (clip.enabled && clip.endSec > clip.startSec + timeline::kMinSegmentDurationSec) {
+        if (AppSettings::instance().config().confirmDeleteSegment) {
+            const auto ans = QMessageBox::question(
+                this,
+                QStringLiteral("确认删除时间轴区间"),
+                QStringLiteral("确定删除选中区间 [%1 → %2] 吗？\n（删除后可通过 Ctrl+Z 撤销恢复）")
+                    .arg(formatTimeShort(clip.startSec), formatTimeShort(clip.endSec)),
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No);
+            if (ans != QMessageBox::Yes) return;
+        }
         auto segs = m_waveformWidget->segmentMarkers();
         if (!timeline::deleteRangeFromSegments(segs, clip.startSec, clip.endSec, m_activeAsset->durationSec)) {
             statusBar()->showMessage(QStringLiteral("选中区间内无有效保留片段可删"), 3500);
@@ -3885,6 +4200,15 @@ void MainWindow::onTimelineDeleteSelection() {
 
 void MainWindow::onTimelineDeleteSegment(const QString& segmentId) {
     if (!m_activeAsset || segmentId.isEmpty()) return;
+    if (AppSettings::instance().config().confirmDeleteSegment) {
+        const auto ans = QMessageBox::question(
+            this,
+            QStringLiteral("确认删除时间轴分段"),
+            QStringLiteral("确定从时间轴中删除当前选中的分段吗？\n（删除后可通过 Ctrl+Z 撤销恢复）"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (ans != QMessageBox::Yes) return;
+    }
     auto segs = m_waveformWidget->segmentMarkers();
     if (!timeline::removeSegmentById(segs, segmentId)) {
         return;

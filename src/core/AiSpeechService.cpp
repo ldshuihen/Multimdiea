@@ -616,8 +616,17 @@ AiSpeechService::AiSpeechService(QObject* parent)
             this, &AiSpeechService::progressChanged);
     connect(&m_localWhisper, &SpeechTranscriber::segmentRecognized,
             this, &AiSpeechService::segmentRecognized);
-    connect(&m_localWhisper, &SpeechTranscriber::finished,
-            this, &AiSpeechService::transcriptionFinished);
+    connect(&m_localWhisper, &SpeechTranscriber::finished, this,
+            [this](bool ok, const std::vector<SubtitleSegment>& segs, const QString& err) {
+                if (!ok) {
+                    emit transcriptionFinished(false, segs, err);
+                    return;
+                }
+                const auto& cfg = AppSettings::instance().config();
+                auto formatted = applySubtitleFormattingPolicy(
+                    segs, cfg.subtitleMaxLineChars, cfg.subtitleMaxSegDurationSec);
+                emit transcriptionFinished(true, formatted, err);
+            });
 
     m_tencentPollTimer.setInterval(1200);
     m_tencentPollTimer.setSingleShot(true);
@@ -762,7 +771,8 @@ void AiSpeechService::startTranscription(const MediaAsset& asset,
     }
 
     if (profile.backend == AiBackendKind::LocalWhisperCpp) {
-        m_localWhisper.startTranscription(asset, audioIndex, profile.localModelPath, profile.language);
+        m_localWhisper.startTranscription(asset, audioIndex, profile.localModelPath, profile.language,
+                                          AppSettings::instance().config().aiGlossaryPrompt);
         return;
     }
 
@@ -871,6 +881,13 @@ void AiSpeechService::runOpenAiTranscription(const MediaAsset& asset,
                     langPart.setBody(profile.language.toUtf8());
                     multiPart->append(langPart);
                 }
+                const QString glossaryPrompt = AppSettings::instance().config().aiGlossaryPrompt.trimmed();
+                if (!glossaryPrompt.isEmpty()) {
+                    QHttpPart promptPart;
+                    promptPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"prompt\"")));
+                    promptPart.setBody(glossaryPrompt.toUtf8());
+                    multiPart->append(promptPart);
+                }
 
                 auto* audioFile = new QFile(mp3Path, multiPart);
                 if (!audioFile->open(QIODevice::ReadOnly)) {
@@ -917,6 +934,8 @@ void AiSpeechService::runOpenAiTranscription(const MediaAsset& asset,
                     }
 
                     auto segs = parseOpenAiTranscriptionJson(resp, m_activeAsset.durationSec);
+                    const auto& cfg = AppSettings::instance().config();
+                    segs = applySubtitleFormattingPolicy(segs, cfg.subtitleMaxLineChars, cfg.subtitleMaxSegDurationSec);
                     for (const auto& s : segs) {
                         emit segmentRecognized(s);
                     }
@@ -1192,7 +1211,9 @@ void AiSpeechService::startQwenAcousticAsr(const MediaAsset& asset,
 
                 const double actualDur = readDecodedPcmWavDurationSec(m_decodedWavPath, asset.durationSec);
                 const auto speechSegs = SilenceDetector::parseSilenceOutput(m_qwenPrepStderr, actualDur, 0.35);
-                m_chunks = buildAcousticQwenChunks(speechSegs, actualDur, 18.0);
+                const double maxChunkSec = static_cast<double>(
+                    std::clamp(AppSettings::instance().config().asrChunkDurationSec, 10, 45));
+                m_chunks = buildAcousticQwenChunks(speechSegs, actualDur, maxChunkSec);
                 for (std::size_t i = 0; i < m_chunks.size(); ++i) {
                     m_chunks[i].filePath = m_tempDir->filePath(
                         QStringLiteral("qwen_chunk_%1.mp3").arg(static_cast<int>(i), 3, 10, QChar('0')));
@@ -1226,6 +1247,9 @@ void AiSpeechService::startQwenAcousticAsr(const MediaAsset& asset,
 }
 
 void AiSpeechService::finishChunkCollection() {
+    const auto& cfg = AppSettings::instance().config();
+    m_collectedSegments = applySubtitleFormattingPolicy(
+        m_collectedSegments, cfg.subtitleMaxLineChars, cfg.subtitleMaxSegDurationSec);
     for (std::size_t i = 0; i < m_collectedSegments.size(); ++i) {
         m_collectedSegments[i].index = static_cast<int>(i) + 1;
     }
@@ -1291,6 +1315,13 @@ void AiSpeechService::processOpenAiChunk(const AudioChunkJob& job) {
         langPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"language\"")));
         langPart.setBody(m_activeProfile.language.toUtf8());
         multiPart->append(langPart);
+    }
+    const QString glossaryPrompt = AppSettings::instance().config().aiGlossaryPrompt.trimmed();
+    if (!glossaryPrompt.isEmpty()) {
+        QHttpPart promptPart;
+        promptPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"prompt\"")));
+        promptPart.setBody(glossaryPrompt.toUtf8());
+        multiPart->append(promptPart);
     }
 
     auto* audioFile = new QFile(job.filePath, multiPart);
@@ -1415,10 +1446,15 @@ void AiSpeechService::sendQwenChunkHttpRequest(const AudioChunkJob& job) {
         windowHint = QStringLiteral("；人声活跃参考区间(秒): %1").arg(winParts.join(QStringLiteral(", ")));
     }
 
+    const QString glossary = AppSettings::instance().config().aiGlossaryPrompt.trimmed();
+    const QString glossaryHint = glossary.isEmpty()
+        ? QString()
+        : QStringLiteral("；专有名词与术语参考（请优先按此拼写）：%1").arg(glossary);
+
     QJsonObject textContent;
     textContent[QStringLiteral("type")] = QStringLiteral("text");
     textContent[QStringLiteral("text")] = QStringLiteral(
-        "请将这段音频逐句转录为精确时间戳字幕，%1。"
+        "请将这段音频逐句转录为精确时间戳字幕，%1%4。"
         "当前片段从 0.0 秒开始，总时长 %2 秒%3。"
         "要求：1) start 与 end 必须为相对本片段开头的浮点秒数(0.0 ~ %2)，严禁全填 0 或用毫秒；"
         "2) 按语音先后顺序分段，不要跨过长静音；"
@@ -1426,7 +1462,7 @@ void AiSpeechService::sendQwenChunkHttpRequest(const AudioChunkJob& job) {
         "若整段无清晰人声请输出 []。")
         .arg(langHint)
         .arg(QString::number(job.durationSec, 'f', 2))
-        .arg(windowHint);
+        .arg(windowHint, glossaryHint);
 
     QJsonArray contentArr;
     contentArr.append(audioContent);
@@ -1863,6 +1899,10 @@ void AiSpeechService::processNextLlmBatch() {
     } else {
         sysPrompt = QStringLiteral("你是专业的视频会议与内容分析助手。请输出结构化的中文内容纪要。");
         userPrompt = QStringLiteral("请根据以下带编号的语音字幕稿，提炼：\n1. 核心主题摘要\n2. 关键要点列表\n3. 行动项/结论（如有）\n\n%1").arg(joined);
+    }
+    const QString glossary = AppSettings::instance().config().aiGlossaryPrompt.trimmed();
+    if (!glossary.isEmpty()) {
+        sysPrompt += QStringLiteral(" 术语词表参考（请统一使用标准写法）：%1。").arg(glossary);
     }
 
     QJsonObject sysMsg;
@@ -2507,6 +2547,129 @@ std::vector<SubtitleSegment> AiSpeechService::parseAnnotatedSubtitleLines(
         }
     }
     return updated;
+}
+
+std::vector<SubtitleSegment> AiSpeechService::applySubtitleFormattingPolicy(
+    const std::vector<SubtitleSegment>& segments,
+    int maxLineChars,
+    double maxSegmentDurationSec) {
+    if (segments.empty()) return {};
+
+    auto findNaturalSplitPos = [](const QString& txt, int targetPos) -> std::pair<int, bool> {
+        const int n = txt.size();
+        const int lo = std::max(1, targetPos - std::max(3, n / 4));
+        const int hi = std::min(n - 1, targetPos + std::max(3, n / 4));
+        const QString puncts = QStringLiteral("。！？!?；;，,、 ");
+        int bestIdx = -1;
+        int bestDist = 1 << 29;
+        for (int i = lo; i <= hi; ++i) {
+            if (puncts.contains(txt.at(i))) {
+                const int d = std::abs(i - targetPos);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+        }
+        if (bestIdx > 0 && bestIdx < n - 1) {
+            const bool isSpace = (txt.at(bestIdx) == QLatin1Char(' '));
+            const int splitAt = isSpace ? bestIdx : (bestIdx + 1);
+            if (splitAt > 0 && splitAt < n) {
+                return {splitAt, isSpace};
+            }
+        }
+        return {std::clamp(targetPos, 1, n - 1), false};
+    };
+
+    auto wrapLineText = [&findNaturalSplitPos](const QString& line, int limit) -> QString {
+        QString rem = line.trimmed();
+        if (limit < 6 || rem.size() <= limit) return rem;
+        QStringList outLines;
+        while (rem.size() > limit) {
+            auto [cutAt, dropChar] = findNaturalSplitPos(rem, limit);
+            if (cutAt > limit) cutAt = limit;
+            const QString head = rem.left(cutAt).trimmed();
+            if (head.isEmpty()) break;
+            outLines << head;
+            rem = rem.mid(dropChar ? (cutAt + 1) : cutAt).trimmed();
+        }
+        if (!rem.isEmpty()) outLines << rem;
+        return outLines.join(QLatin1Char('\n'));
+    };
+
+    std::vector<SubtitleSegment> result;
+    result.reserve(segments.size());
+
+    for (const auto& orig : segments) {
+        QString text = orig.text.trimmed();
+        if (text.isEmpty()) continue;
+
+        const double dur = std::max(0.05, orig.endSec - orig.startSec);
+        if (maxSegmentDurationSec > 0.5 && dur > maxSegmentDurationSec && text.size() >= 6) {
+            QString flat = text;
+            flat.replace(QLatin1Char('\n'), QLatin1Char(' '));
+            flat = flat.simplified();
+            const int wantParts = std::min(12, std::max(2, static_cast<int>(std::ceil(dur / maxSegmentDurationSec))));
+            int curPos = 0;
+            QStringList chunks;
+            for (int p = 0; p < wantParts - 1; ++p) {
+                const int remParts = wantParts - p;
+                const int remLen = flat.size() - curPos;
+                if (remLen < remParts * 2) break;
+                const int approxStep = remLen / remParts;
+                const QString sub = flat.mid(curPos);
+                auto [relCut, dropChar] = findNaturalSplitPos(sub, approxStep);
+                const QString piece = sub.left(relCut).trimmed();
+                if (!piece.isEmpty()) {
+                    chunks << piece;
+                    curPos += (dropChar ? (relCut + 1) : relCut);
+                } else {
+                    break;
+                }
+            }
+            const QString tail = flat.mid(curPos).trimmed();
+            if (!tail.isEmpty()) chunks << tail;
+
+            if (chunks.size() >= 2) {
+                int totalChars = 0;
+                for (const QString& c : chunks) totalChars += std::max(1, static_cast<int>(c.size()));
+                double cursor = orig.startSec;
+                for (int i = 0; i < chunks.size(); ++i) {
+                    const double frac = static_cast<double>(std::max(1, static_cast<int>(chunks[i].size()))) /
+                                        static_cast<double>(std::max(1, totalChars));
+                    const double nextEnd = (i + 1 == chunks.size())
+                                               ? orig.endSec
+                                               : std::min(orig.endSec, cursor + std::max(0.25, dur * frac));
+                    SubtitleSegment subSeg = orig;
+                    subSeg.startSec = cursor;
+                    subSeg.endSec = std::max(cursor + 0.2, nextEnd);
+                    subSeg.text = (maxLineChars >= 6) ? wrapLineText(chunks[i], maxLineChars) : chunks[i];
+                    result.push_back(std::move(subSeg));
+                    cursor = result.back().endSec;
+                }
+                continue;
+            }
+        }
+
+        SubtitleSegment copy = orig;
+        if (maxLineChars >= 6) {
+            const QStringList rawLines = copy.text.split(QLatin1Char('\n'));
+            QStringList wrapped;
+            for (const QString& ln : rawLines) {
+                const QString w = wrapLineText(ln, maxLineChars);
+                if (!w.isEmpty()) wrapped << w;
+            }
+            if (!wrapped.isEmpty()) {
+                copy.text = wrapped.join(QLatin1Char('\n'));
+            }
+        }
+        result.push_back(std::move(copy));
+    }
+
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        result[i].index = static_cast<int>(i) + 1;
+    }
+    return result;
 }
 
 } // namespace mm

@@ -75,7 +75,7 @@ QString buildDiagnosticSummaryText() {
     lines << QStringLiteral("==== MultimediaWorkbench Diagnostic Report ====");
     lines << QStringLiteral("Generated At : %1").arg(QDateTime::currentDateTime().toString(Qt::ISODate));
     lines << QStringLiteral("App Version  : %1").arg(
-        QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("3.4.0") : QCoreApplication::applicationVersion());
+        QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("3.5.0") : QCoreApplication::applicationVersion());
     lines << QStringLiteral("Qt Runtime   : %1").arg(QString::fromLatin1(qVersion()));
     lines << QStringLiteral("OS / Arch    : %1 (%2)").arg(QSysInfo::prettyProductName(), QSysInfo::currentCpuArchitecture());
     lines << QStringLiteral("CPU Threads  : %1").arg(QThread::idealThreadCount());

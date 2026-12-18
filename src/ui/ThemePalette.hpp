@@ -12,7 +12,7 @@ namespace mm::theme {
 }
 
 [[nodiscard]] inline QColor iconNormalColor(bool light = isLight()) {
-    return light ? QColor(QStringLiteral("#334155")) : QColor(QStringLiteral("#e2e8f0"));
+    return light ? QColor(QStringLiteral("#373D47")) : QColor(QStringLiteral("#D7DCE4"));
 }
 
 [[nodiscard]] inline QColor iconOnAccentColor() {
@@ -20,31 +20,31 @@ namespace mm::theme {
 }
 
 [[nodiscard]] inline QString textPrimaryHex(bool light = isLight()) {
-    return light ? QStringLiteral("#0f172a") : QStringLiteral("#e2e8f0");
+    return light ? QStringLiteral("#17191E") : QStringLiteral("#EDEFF3");
 }
 
 [[nodiscard]] inline QString textSecondaryHex(bool light = isLight()) {
-    return light ? QStringLiteral("#475569") : QStringLiteral("#94a3b8");
+    return light ? QStringLiteral("#4E5460") : QStringLiteral("#9AA3B2");
 }
 
 [[nodiscard]] inline QString textMutedHex(bool light = isLight()) {
-    return light ? QStringLiteral("#64748b") : QStringLiteral("#7c8aa0");
+    return light ? QStringLiteral("#7B818E") : QStringLiteral("#687282");
 }
 
 [[nodiscard]] inline QString accentSkyHex(bool light = isLight()) {
-    return light ? QStringLiteral("#0284c7") : QStringLiteral("#38bdf8");
+    return light ? QStringLiteral("#1E5FAF") : QStringLiteral("#4D93F8");
 }
 
 [[nodiscard]] inline QString accentTealHex(bool light = isLight()) {
-    return light ? QStringLiteral("#0d9488") : QStringLiteral("#2dd4bf");
+    return light ? QStringLiteral("#157A6E") : QStringLiteral("#25B58B");
 }
 
 [[nodiscard]] inline QString accentAmberHex(bool light = isLight()) {
-    return light ? QStringLiteral("#d97706") : QStringLiteral("#f59e0b");
+    return light ? QStringLiteral("#B4690E") : QStringLiteral("#E2A236");
 }
 
 [[nodiscard]] inline QString accentDangerHex(bool light = isLight()) {
-    return light ? QStringLiteral("#dc2626") : QStringLiteral("#f87171");
+    return light ? QStringLiteral("#C53030") : QStringLiteral("#EF6464");
 }
 
 } // namespace mm::theme

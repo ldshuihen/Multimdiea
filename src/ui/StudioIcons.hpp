@@ -279,4 +279,54 @@ inline QIcon volume(const QColor& col = QColor(226, 232, 240)) {
     });
 }
 
+inline QIcon mergeVideos(const QColor& col = QColor(248, 250, 252)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        // Two film/clip tiles linked into a single joined timeline
+        p.drawRoundedRect(QRectF(2.0, 3.2, 5.2, 9.6), 1.3, 1.3);
+        p.drawRoundedRect(QRectF(8.8, 3.2, 5.2, 9.6), 1.3, 1.3);
+        p.drawLine(QPointF(6.8, 8.0), QPointF(9.2, 8.0));
+    });
+}
+
+inline QIcon mergeAudios(const QColor& col = QColor(248, 250, 252)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        // Left wave cluster -> bridge -> right wave cluster
+        p.drawLine(QPointF(2.2, 6.2), QPointF(2.2, 9.8));
+        p.drawLine(QPointF(4.4, 3.8), QPointF(4.4, 12.2));
+        p.drawLine(QPointF(6.2, 8.0), QPointF(9.8, 8.0));
+        p.drawLine(QPointF(11.6, 3.8), QPointF(11.6, 12.2));
+        p.drawLine(QPointF(13.8, 6.2), QPointF(13.8, 9.8));
+    });
+}
+
+inline QIcon subtitles(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(1.8, 3.0, 12.4, 10.0), 2.0, 2.0);
+        p.drawLine(QPointF(4.2, 8.2), QPointF(10.0, 8.2));
+        p.drawLine(QPointF(11.4, 8.2), QPointF(11.8, 8.2));
+        p.drawLine(QPointF(4.2, 10.5), QPointF(7.2, 10.5));
+        p.drawLine(QPointF(8.8, 10.5), QPointF(11.8, 10.5));
+    });
+}
+
+inline QIcon tune(const QColor& col = QColor(203, 213, 225)) {
+    return buildIcon(col, [](QPainter& p, const QColor& c) {
+        p.setPen(QPen(c, 1.45, Qt::SolidLine, Qt::RoundCap));
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(2.2, 4.5), QPointF(13.8, 4.5));
+        p.drawLine(QPointF(2.2, 8.0), QPointF(13.8, 8.0));
+        p.drawLine(QPointF(2.2, 11.5), QPointF(13.8, 11.5));
+        p.setBrush(c);
+        p.drawEllipse(QPointF(5.5, 4.5), 1.4, 1.4);
+        p.drawEllipse(QPointF(10.5, 8.0), 1.4, 1.4);
+        p.drawEllipse(QPointF(6.8, 11.5), 1.4, 1.4);
+    });
+}
+
 } // namespace mm::icons

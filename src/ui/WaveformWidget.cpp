@@ -371,21 +371,21 @@ void WaveformWidget::rebuildStaticCache() {
 
     m_cachedBackground = QPixmap(static_cast<int>(w * dpr), static_cast<int>(h * dpr));
     m_cachedBackground.setDevicePixelRatio(dpr);
-    m_cachedBackground.fill(light ? QColor(250, 252, 255) : QColor(11, 14, 20));
+    m_cachedBackground.fill(light ? QColor(249, 248, 244) : QColor(12, 14, 17));
 
     QPainter p(&m_cachedBackground);
     p.setRenderHint(QPainter::Antialiasing, false);
 
     // 1. Minimap background & full overview waveform
-    p.fillRect(QRect(0, 0, w, kMinimapH), light ? QColor(237, 242, 249) : QColor(9, 12, 17));
-    p.setPen(light ? QColor(208, 218, 231) : QColor(30, 38, 52));
+    p.fillRect(QRect(0, 0, w, kMinimapH), light ? QColor(236, 234, 226) : QColor(9, 11, 14));
+    p.setPen(light ? QColor(206, 203, 193) : QColor(34, 39, 49));
     p.drawLine(0, kMinimapH - 1, w, kMinimapH - 1);
 
     if (m_hasAudio && !m_peaks.empty()) {
         const qreal miniMid = kMinimapH * 0.5;
         const qreal miniAmp = (kMinimapH - 4) * 0.5;
         const int totalPeaks = static_cast<int>(m_peaks.size());
-        p.setPen(light ? QColor(2, 132, 199, 155) : QColor(56, 139, 189, 170));
+        p.setPen(light ? QColor(30, 95, 175, 145) : QColor(77, 147, 248, 165));
 
         for (int px = 0; px < w; ++px) {
             const int i0 = static_cast<int>((static_cast<double>(px) / w) * totalPeaks);
@@ -403,8 +403,8 @@ void WaveformWidget::rebuildStaticCache() {
     }
 
     // 2. Time ruler
-    p.fillRect(QRect(0, kMinimapH, w, kRulerH), light ? QColor(244, 247, 252) : QColor(17, 22, 32));
-    p.setPen(light ? QColor(213, 222, 233) : QColor(34, 42, 58));
+    p.fillRect(QRect(0, kMinimapH, w, kRulerH), light ? QColor(240, 238, 232) : QColor(20, 23, 29));
+    p.setPen(light ? QColor(206, 203, 193) : QColor(38, 43, 53));
     p.drawLine(0, kTopHeadersH - 1, w, kTopHeadersH - 1);
 
     if (m_hasMedia) {
@@ -420,12 +420,12 @@ void WaveformWidget::rebuildStaticCache() {
             if (t < m_viewStartSec - tickStep * 0.1) continue;
             const int x = static_cast<int>(std::llround(timeToX(t)));
             if (x < 0 || x > w) continue;
-            p.setPen(light ? QColor(148, 163, 184) : QColor(70, 82, 102));
+            p.setPen(light ? QColor(150, 147, 138) : QColor(74, 82, 98));
             p.drawLine(x, kTopHeadersH - 6, x, kTopHeadersH - 1);
-            p.setPen(light ? QColor(231, 237, 245) : QColor(28, 34, 46));
+            p.setPen(light ? QColor(229, 227, 219) : QColor(28, 32, 40));
             p.drawLine(x, kTopHeadersH, x, h);
 
-            p.setPen(light ? QColor(71, 85, 105) : QColor(148, 163, 184));
+            p.setPen(light ? QColor(78, 84, 96) : QColor(145, 155, 171));
             QString label;
             if (tickStep < 1.0) {
                 label = (effectiveDurationSec() >= 3600.0) ? formatTimeMs(t) : formatTimeMs(t).mid(3);
@@ -472,15 +472,15 @@ void WaveformWidget::rebuildStaticCache() {
             const qreal midR = topY + halfH + halfH * 0.5;
             const qreal amp = std::max(4.0, (halfH - 8) * 0.5);
 
-            p.setPen(light ? QColor(235, 241, 248) : QColor(24, 31, 44));
+            p.setPen(light ? QColor(230, 228, 220) : QColor(24, 27, 34));
             p.drawLine(0, static_cast<int>(midL - amp * 0.5), w, static_cast<int>(midL - amp * 0.5));
             p.drawLine(0, static_cast<int>(midL + amp * 0.5), w, static_cast<int>(midL + amp * 0.5));
             p.drawLine(0, static_cast<int>(midR - amp * 0.5), w, static_cast<int>(midR - amp * 0.5));
             p.drawLine(0, static_cast<int>(midR + amp * 0.5), w, static_cast<int>(midR + amp * 0.5));
-            p.setPen(light ? QColor(215, 224, 236) : QColor(36, 46, 64));
+            p.setPen(light ? QColor(210, 207, 197) : QColor(36, 41, 52));
             p.drawLine(0, static_cast<int>(midL), w, static_cast<int>(midL));
             p.drawLine(0, static_cast<int>(midR), w, static_cast<int>(midR));
-            p.setPen(light ? QColor(203, 213, 225) : QColor(42, 52, 72));
+            p.setPen(light ? QColor(196, 193, 183) : QColor(44, 50, 62));
             p.drawLine(0, topY + halfH, w, topY + halfH);
 
             if (!data.empty()) {
@@ -558,11 +558,11 @@ void WaveformWidget::rebuildStaticCache() {
     if (m_hasAudio) {
         const bool useStereo = m_stereoMode && (m_channels == 2);
         drawWaveformBand(bodyTop, primaryH, m_peaks, m_durationSec,
-                         light ? QColor(2, 132, 199) : QColor(14, 116, 168),
-                         light ? QColor(56, 189, 248) : QColor(56, 189, 248),
+                         light ? QColor(30, 95, 175) : QColor(32, 108, 178),
+                         light ? QColor(76, 138, 214) : QColor(77, 163, 232),
                          useStereo);
     } else {
-        p.setPen(light ? QColor(213, 222, 233) : QColor(34, 42, 56));
+        p.setPen(light ? QColor(210, 207, 197) : QColor(36, 41, 52));
         p.drawLine(0, bodyTop + primaryH / 2, w, bodyTop + primaryH / 2);
     }
 
@@ -605,12 +605,12 @@ void WaveformWidget::paintEvent(QPaintEvent* /*event*/) {
         const qreal x1 = minimapTimeToX(m_viewStartSec + viewDurationSec());
         const qreal boxW = std::max(6.0, x1 - x0);
         p.fillRect(QRectF(x0, 1, boxW, kMinimapH - 3),
-                   light ? QColor(14, 165, 233, 42) : QColor(56, 189, 248, 45));
-        p.setPen(light ? QColor(2, 132, 199, 210) : QColor(56, 189, 248, 200));
+                   light ? QColor(30, 95, 175, 36) : QColor(77, 147, 248, 42));
+        p.setPen(light ? QColor(30, 95, 175, 200) : QColor(77, 147, 248, 200));
         p.drawRect(QRectF(x0, 1, boxW, kMinimapH - 3));
         // Edge handles on minimap box
-        p.fillRect(QRectF(x0, 1, 3.0, kMinimapH - 2), light ? QColor(2, 132, 199) : QColor(125, 211, 252));
-        p.fillRect(QRectF(x0 + boxW - 3.0, 1, 3.0, kMinimapH - 2), light ? QColor(2, 132, 199) : QColor(125, 211, 252));
+        p.fillRect(QRectF(x0, 1, 3.0, kMinimapH - 2), light ? QColor(30, 95, 175) : QColor(135, 184, 255));
+        p.fillRect(QRectF(x0 + boxW - 3.0, 1, 3.0, kMinimapH - 2), light ? QColor(30, 95, 175) : QColor(135, 184, 255));
     }
 
     const int bodyTop = timelineBodyTop();

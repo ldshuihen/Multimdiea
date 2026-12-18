@@ -26,24 +26,33 @@ namespace {
 void appendVideoCodecArgs(QStringList& args,
                           VideoQualityPreset quality,
                           VideoEncoderBackend encoder,
-                          const QString& outputPath) {
+                          const QString& outputPath,
+                          int presetCustomCrf = 0,
+                          int presetMaxThreads = 0) {
     const VideoEncoderBackend effective =
         (encoder == VideoEncoderBackend::Auto) ? VideoEncoderBackend::SoftwareX264 : encoder;
     const bool hevc = isHevcVideoEncoder(effective);
+    const auto& appCfg = AppSettings::instance().config();
+    const int customCrf = (presetCustomCrf > 0) ? presetCustomCrf : appCfg.customVideoCrf;
+    const QString customCrfStr = (customCrf > 0) ? QString::number(std::clamp(customCrf, 1, 40)) : QString();
+    const int maxThreads = (presetMaxThreads > 0) ? presetMaxThreads : appCfg.ffmpegMaxThreads;
 
     if (effective == VideoEncoderBackend::NvencH264 || effective == VideoEncoderBackend::NvencHevc) {
         args << QStringLiteral("-c:v") << videoEncoderCodecName(effective)
              << QStringLiteral("-preset");
         switch (quality) {
         case VideoQualityPreset::FastSmall:
-            args << QStringLiteral("p2") << QStringLiteral("-cq") << (hevc ? QStringLiteral("28") : QStringLiteral("25"));
+            args << QStringLiteral("p2") << QStringLiteral("-cq")
+                 << (customCrfStr.isEmpty() ? (hevc ? QStringLiteral("28") : QStringLiteral("25")) : customCrfStr);
             break;
         case VideoQualityPreset::HighQuality:
-            args << QStringLiteral("p6") << QStringLiteral("-cq") << (hevc ? QStringLiteral("21") : QStringLiteral("18"));
+            args << QStringLiteral("p6") << QStringLiteral("-cq")
+                 << (customCrfStr.isEmpty() ? (hevc ? QStringLiteral("21") : QStringLiteral("18")) : customCrfStr);
             break;
         case VideoQualityPreset::Balanced:
         default:
-            args << QStringLiteral("p4") << QStringLiteral("-cq") << (hevc ? QStringLiteral("24") : QStringLiteral("21"));
+            args << QStringLiteral("p4") << QStringLiteral("-cq")
+                 << (customCrfStr.isEmpty() ? (hevc ? QStringLiteral("24") : QStringLiteral("21")) : customCrfStr);
             break;
         }
         args << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
@@ -52,25 +61,30 @@ void appendVideoCodecArgs(QStringList& args,
              << QStringLiteral("-preset");
         switch (quality) {
         case VideoQualityPreset::FastSmall:
-            args << QStringLiteral("veryfast") << QStringLiteral("-global_quality") << (hevc ? QStringLiteral("28") : QStringLiteral("25"));
+            args << QStringLiteral("veryfast") << QStringLiteral("-global_quality")
+                 << (customCrfStr.isEmpty() ? (hevc ? QStringLiteral("28") : QStringLiteral("25")) : customCrfStr);
             break;
         case VideoQualityPreset::HighQuality:
-            args << QStringLiteral("slow") << QStringLiteral("-global_quality") << (hevc ? QStringLiteral("21") : QStringLiteral("18"));
+            args << QStringLiteral("slow") << QStringLiteral("-global_quality")
+                 << (customCrfStr.isEmpty() ? (hevc ? QStringLiteral("21") : QStringLiteral("18")) : customCrfStr);
             break;
         case VideoQualityPreset::Balanced:
         default:
-            args << QStringLiteral("medium") << QStringLiteral("-global_quality") << (hevc ? QStringLiteral("24") : QStringLiteral("21"));
+            args << QStringLiteral("medium") << QStringLiteral("-global_quality")
+                 << (customCrfStr.isEmpty() ? (hevc ? QStringLiteral("24") : QStringLiteral("21")) : customCrfStr);
             break;
         }
         args << QStringLiteral("-pix_fmt") << QStringLiteral("nv12");
     } else if (effective == VideoEncoderBackend::AmfH264 || effective == VideoEncoderBackend::AmfHevc) {
         args << QStringLiteral("-c:v") << videoEncoderCodecName(effective)
              << QStringLiteral("-quality");
-        const QString qp = (quality == VideoQualityPreset::FastSmall)
-                               ? (hevc ? QStringLiteral("28") : QStringLiteral("25"))
-                               : ((quality == VideoQualityPreset::HighQuality)
-                                      ? (hevc ? QStringLiteral("21") : QStringLiteral("18"))
-                                      : (hevc ? QStringLiteral("24") : QStringLiteral("21")));
+        const QString qp = !customCrfStr.isEmpty()
+                               ? customCrfStr
+                               : ((quality == VideoQualityPreset::FastSmall)
+                                      ? (hevc ? QStringLiteral("28") : QStringLiteral("25"))
+                                      : ((quality == VideoQualityPreset::HighQuality)
+                                             ? (hevc ? QStringLiteral("21") : QStringLiteral("18"))
+                                             : (hevc ? QStringLiteral("24") : QStringLiteral("21"))));
         args << (quality == VideoQualityPreset::FastSmall
                      ? QStringLiteral("speed")
                      : (quality == VideoQualityPreset::HighQuality ? QStringLiteral("quality") : QStringLiteral("balanced")))
@@ -82,14 +96,17 @@ void appendVideoCodecArgs(QStringList& args,
              << QStringLiteral("-preset");
         switch (quality) {
         case VideoQualityPreset::FastSmall:
-            args << QStringLiteral("veryfast") << QStringLiteral("-crf") << QStringLiteral("28");
+            args << QStringLiteral("veryfast") << QStringLiteral("-crf")
+                 << (customCrfStr.isEmpty() ? QStringLiteral("28") : customCrfStr);
             break;
         case VideoQualityPreset::HighQuality:
-            args << QStringLiteral("slow") << QStringLiteral("-crf") << QStringLiteral("20");
+            args << QStringLiteral("slow") << QStringLiteral("-crf")
+                 << (customCrfStr.isEmpty() ? QStringLiteral("20") : customCrfStr);
             break;
         case VideoQualityPreset::Balanced:
         default:
-            args << QStringLiteral("medium") << QStringLiteral("-crf") << QStringLiteral("24");
+            args << QStringLiteral("medium") << QStringLiteral("-crf")
+                 << (customCrfStr.isEmpty() ? QStringLiteral("24") : customCrfStr);
             break;
         }
         args << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
@@ -98,17 +115,24 @@ void appendVideoCodecArgs(QStringList& args,
              << QStringLiteral("-preset");
         switch (quality) {
         case VideoQualityPreset::FastSmall:
-            args << QStringLiteral("veryfast") << QStringLiteral("-crf") << QStringLiteral("23");
+            args << QStringLiteral("veryfast") << QStringLiteral("-crf")
+                 << (customCrfStr.isEmpty() ? QStringLiteral("23") : customCrfStr);
             break;
         case VideoQualityPreset::HighQuality:
-            args << QStringLiteral("slow") << QStringLiteral("-crf") << QStringLiteral("17");
+            args << QStringLiteral("slow") << QStringLiteral("-crf")
+                 << (customCrfStr.isEmpty() ? QStringLiteral("17") : customCrfStr);
             break;
         case VideoQualityPreset::Balanced:
         default:
-            args << QStringLiteral("fast") << QStringLiteral("-crf") << QStringLiteral("20");
+            args << QStringLiteral("fast") << QStringLiteral("-crf")
+                 << (customCrfStr.isEmpty() ? QStringLiteral("20") : customCrfStr);
             break;
         }
         args << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
+    }
+
+    if (maxThreads > 0) {
+        args << QStringLiteral("-threads") << QString::number(std::clamp(maxThreads, 1, 32));
     }
 
     const QString ext = QFileInfo(outputPath).suffix().toLower();
@@ -162,6 +186,12 @@ void appendAudioCodecArgs(QStringList& args, const TranscodePreset& preset) {
     }
     if (preset.channels.has_value()) {
         args << QStringLiteral("-ac") << QString::number(*preset.channels);
+    }
+    const int maxThreads = (preset.ffmpegMaxThreads > 0)
+        ? preset.ffmpegMaxThreads
+        : AppSettings::instance().config().ffmpegMaxThreads;
+    if (maxThreads > 0) {
+        args << QStringLiteral("-threads") << QString::number(std::clamp(maxThreads, 1, 32));
     }
 }
 
@@ -864,21 +894,27 @@ QString TranscodeQueueManager::buildSpliceFilterScript(const ConvertTask& task) 
         std::vector<double> durs;
         labels.reserve(n);
         durs.reserve(n);
+        const int targetSr = preset.sampleRate.value_or(44100);
+        const QString targetLayout = (preset.channels.has_value() && *preset.channels == 1)
+                                         ? QStringLiteral("mono")
+                                         : QStringLiteral("stereo");
         for (int i = 0; i < n; ++i) {
             const auto& src = sources[static_cast<std::size_t>(i)];
             const QString lbl = QStringLiteral("[a%1]").arg(i);
-            chains << QStringLiteral("[%1:a:%2]asetpts=PTS-STARTPTS,aresample=44100:async=1,"
-                                     "aformat=sample_fmts=fltp:channel_layouts=stereo%3")
+            chains << QStringLiteral("[%1:a:%2]asetpts=PTS-STARTPTS,aresample=%4:async=1,"
+                                     "aformat=sample_fmts=fltp:channel_layouts=%5%3")
                           .arg(i)
                           .arg(std::max(0, src.audioIndex))
-                          .arg(lbl);
+                          .arg(lbl)
+                          .arg(targetSr)
+                          .arg(targetLayout);
             labels << lbl;
             durs.push_back(src.durationSec);
         }
         const QStringList dspFilters = buildAudioDspFilters(preset, task.expectedDurationSec, true);
         appendAudioChainFinish(chains, labels, durs, preset.segmentCrossfadeSec, dspFilters);
     } else {
-        // SpliceFilesVideo: preserve first source's FPS/resolution + uniform 48kHz stereo audio
+        // SpliceFilesVideo: honor explicit target resolution/FPS if specified, else follow first video source
         int targetW = 1280;
         int targetH = 720;
         double targetFps = 30.0;
@@ -892,6 +928,17 @@ QString TranscodeQueueManager::buildSpliceFilterScript(const ConvertTask& task) 
                 }
                 break;
             }
+        }
+        if (preset.targetVideoWidth > 16 && preset.targetVideoHeight > 16) {
+            targetW = preset.targetVideoWidth;
+            targetH = preset.targetVideoHeight;
+        } else if (preset.targetVideoWidth > 16 && targetW > 16) {
+            targetH = static_cast<int>(std::round(
+                static_cast<double>(preset.targetVideoWidth) * targetH / static_cast<double>(targetW)));
+            targetW = preset.targetVideoWidth;
+        }
+        if (preset.targetVideoFps >= 10 && preset.targetVideoFps <= 120) {
+            targetFps = static_cast<double>(preset.targetVideoFps);
         }
         targetW = (targetW + 1) & ~1;
         targetH = (targetH + 1) & ~1;
@@ -908,13 +955,23 @@ QString TranscodeQueueManager::buildSpliceFilterScript(const ConvertTask& task) 
         QString concatInputs;
         for (int i = 0; i < n; ++i) {
             const auto& src = sources[static_cast<std::size_t>(i)];
-            chains << QStringLiteral("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=decrease,"
-                                     "pad=%2:%3:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%4,format=yuv420p,"
-                                     "setpts=PTS-STARTPTS[v%1]")
-                          .arg(i)
-                          .arg(targetW)
-                          .arg(targetH)
-                          .arg(fpsStr);
+            if (src.hasVideo) {
+                chains << QStringLiteral("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=decrease,"
+                                         "pad=%2:%3:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%4,format=yuv420p,"
+                                         "setpts=PTS-STARTPTS[v%1]")
+                              .arg(i)
+                              .arg(targetW)
+                              .arg(targetH)
+                              .arg(fpsStr);
+            } else {
+                const double d = std::max(0.5, src.durationSec);
+                chains << QStringLiteral("color=c=black:s=%1x%2:r=%3:d=%4,setsar=1,format=yuv420p[v%5]")
+                              .arg(targetW)
+                              .arg(targetH)
+                              .arg(fpsStr)
+                              .arg(d, 0, 'f', 3)
+                              .arg(i);
+            }
             concatInputs += QStringLiteral("[v%1]").arg(i);
             if (anyAudio) {
                 if (src.hasAudio) {
@@ -1063,7 +1120,8 @@ QStringList TranscodeQueueManager::buildFfmpegArgs(const ConvertTask& task,
             args << QStringLiteral("-vf") << vfChain.join(QLatin1Char(','));
         }
 
-        appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath);
+        appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath,
+                             preset.customVideoCrf, preset.ffmpegMaxThreads);
         const QString outExt = QFileInfo(tempOutputPath).suffix().toLower();
         const QString srcExt = QFileInfo(task.sourcePath).suffix().toLower();
         const bool mp4Target = (outExt == QStringLiteral("mp4") || outExt == QStringLiteral("mov") ||
@@ -1152,7 +1210,8 @@ QStringList TranscodeQueueManager::buildFfmpegArgs(const ConvertTask& task,
                  << QStringLiteral("-vf") << vfChain.join(QLatin1Char(','));
         }
 
-        appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath);
+        appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath,
+                             preset.customVideoCrf, preset.ffmpegMaxThreads);
         const QString outExt = QFileInfo(tempOutputPath).suffix().toLower();
         const QString srcExt = QFileInfo(task.sourcePath).suffix().toLower();
         const bool mp4Target = (outExt == QStringLiteral("mp4") || outExt == QStringLiteral("mov") ||
@@ -1225,7 +1284,8 @@ QStringList TranscodeQueueManager::buildFfmpegArgs(const ConvertTask& task,
                      << QStringLiteral("-c:a") << QStringLiteral("aac")
                      << QStringLiteral("-b:a") << QStringLiteral("192k");
             }
-            appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath);
+            appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath,
+                             preset.customVideoCrf, preset.ffmpegMaxThreads);
         }
 
         args << QStringLiteral("-progress") << QStringLiteral("pipe:1")
@@ -1264,7 +1324,8 @@ QStringList TranscodeQueueManager::buildFfmpegArgs(const ConvertTask& task,
                      << QStringLiteral("-c:a") << QStringLiteral("aac")
                      << QStringLiteral("-b:a") << QStringLiteral("192k");
             }
-            appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath);
+            appendVideoCodecArgs(args, preset.videoQuality, preset.videoEncoder, tempOutputPath,
+                             preset.customVideoCrf, preset.ffmpegMaxThreads);
         }
 
         args << QStringLiteral("-progress") << QStringLiteral("pipe:1")

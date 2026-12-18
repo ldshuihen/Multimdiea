@@ -77,7 +77,17 @@ QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets, boo
     obj[QStringLiteral("defaultLoudnessStandard")] = static_cast<int>(cfg.defaultLoudnessStandard);
     obj[QStringLiteral("defaultVideoQuality")] = static_cast<int>(cfg.defaultVideoQuality);
     obj[QStringLiteral("defaultVideoEncoder")] = static_cast<int>(cfg.defaultVideoEncoder);
+    obj[QStringLiteral("defaultTwoPassLoudnorm")] = cfg.defaultTwoPassLoudnorm;
+    obj[QStringLiteral("customVideoCrf")] = cfg.customVideoCrf;
+    obj[QStringLiteral("ffmpegMaxThreads")] = cfg.ffmpegMaxThreads;
+    obj[QStringLiteral("exportCompanionSrt")] = cfg.exportCompanionSrt;
 
+    obj[QStringLiteral("playbackPitchCorrection")] = cfg.playbackPitchCorrection;
+    obj[QStringLiteral("autoPlayOnLoad")] = cfg.autoPlayOnLoad;
+    obj[QStringLiteral("autoLoadCompanionSubtitle")] = cfg.autoLoadCompanionSubtitle;
+    obj[QStringLiteral("snapshotFormat")] = cfg.snapshotFormat;
+    obj[QStringLiteral("snapshotSilentSave")] = cfg.snapshotSilentSave;
+    obj[QStringLiteral("snapshotDir")] = cfg.snapshotDir;
     obj[QStringLiteral("seekStepSec")] = cfg.seekStepSec;
     obj[QStringLiteral("silenceThresholdDb")] = cfg.silenceThresholdDb;
     obj[QStringLiteral("silenceMinDurationSec")] = cfg.silenceMinDurationSec;
@@ -86,12 +96,20 @@ QJsonObject serializeConfigToJson(const AppConfig& cfg, bool includeSecrets, boo
     obj[QStringLiteral("aiRequestTimeoutSec")] = cfg.aiRequestTimeoutSec;
     obj[QStringLiteral("networkProxyMode")] = static_cast<int>(cfg.networkProxyMode);
     obj[QStringLiteral("customProxyUrl")] = cfg.customProxyUrl;
+    obj[QStringLiteral("aiTranslateTargetLang")] = cfg.aiTranslateTargetLang;
+    obj[QStringLiteral("asrChunkDurationSec")] = cfg.asrChunkDurationSec;
+    obj[QStringLiteral("subtitleMaxLineChars")] = cfg.subtitleMaxLineChars;
+    obj[QStringLiteral("subtitleMaxSegDurationSec")] = cfg.subtitleMaxSegDurationSec;
+    obj[QStringLiteral("aiGlossaryPrompt")] = cfg.aiGlossaryPrompt;
 
     obj[QStringLiteral("shortcutPreset")] = static_cast<int>(cfg.shortcutPreset);
     obj[QStringLiteral("autosaveIntervalMin")] = cfg.autosaveIntervalMin;
     obj[QStringLiteral("autoRestoreLastProject")] = cfg.autoRestoreLastProject;
     obj[QStringLiteral("beepOnQueueFinished")] = cfg.beepOnQueueFinished;
     obj[QStringLiteral("openFolderOnQueueFinished")] = cfg.openFolderOnQueueFinished;
+    obj[QStringLiteral("confirmDeleteSegment")] = cfg.confirmDeleteSegment;
+    obj[QStringLiteral("keepSelectionAfterExport")] = cfg.keepSelectionAfterExport;
+    obj[QStringLiteral("recentFilesLimit")] = cfg.recentFilesLimit;
     obj[QStringLiteral("outputNameTemplate")] = cfg.outputNameTemplate;
     obj[QStringLiteral("organizeOutputByMediaKind")] = (cfg.outputArchiveMode == OutputArchiveMode::ByMediaKind);
     obj[QStringLiteral("outputArchiveMode")] = static_cast<int>(cfg.outputArchiveMode);
@@ -180,6 +198,15 @@ void deserializeConfigFromJson(const QJsonObject& obj,
     }
     if (obj.contains(QStringLiteral("openFolderOnQueueFinished"))) {
         cfg.openFolderOnQueueFinished = obj[QStringLiteral("openFolderOnQueueFinished")].toBool(false);
+    }
+    if (obj.contains(QStringLiteral("confirmDeleteSegment"))) {
+        cfg.confirmDeleteSegment = obj[QStringLiteral("confirmDeleteSegment")].toBool(false);
+    }
+    if (obj.contains(QStringLiteral("keepSelectionAfterExport"))) {
+        cfg.keepSelectionAfterExport = obj[QStringLiteral("keepSelectionAfterExport")].toBool(true);
+    }
+    if (obj.contains(QStringLiteral("recentFilesLimit"))) {
+        cfg.recentFilesLimit = std::clamp(obj[QStringLiteral("recentFilesLimit")].toInt(15), 5, 50);
     }
     if (obj.contains(QStringLiteral("outputNameTemplate"))) {
         const QString tpl = obj[QStringLiteral("outputNameTemplate")].toString().trimmed();
@@ -283,6 +310,38 @@ void deserializeConfigFromJson(const QJsonObject& obj,
         const int v = std::clamp(obj[QStringLiteral("defaultVideoEncoder")].toInt(0), 0, 8);
         cfg.defaultVideoEncoder = static_cast<VideoEncoderBackend>(v);
     }
+    if (obj.contains(QStringLiteral("defaultTwoPassLoudnorm"))) {
+        cfg.defaultTwoPassLoudnorm = obj[QStringLiteral("defaultTwoPassLoudnorm")].toBool(true);
+    }
+    if (obj.contains(QStringLiteral("customVideoCrf"))) {
+        cfg.customVideoCrf = std::clamp(obj[QStringLiteral("customVideoCrf")].toInt(0), 0, 40);
+    }
+    if (obj.contains(QStringLiteral("ffmpegMaxThreads"))) {
+        cfg.ffmpegMaxThreads = std::clamp(obj[QStringLiteral("ffmpegMaxThreads")].toInt(0), 0, 32);
+    }
+    if (obj.contains(QStringLiteral("exportCompanionSrt"))) {
+        cfg.exportCompanionSrt = obj[QStringLiteral("exportCompanionSrt")].toBool(false);
+    }
+    if (obj.contains(QStringLiteral("playbackPitchCorrection"))) {
+        cfg.playbackPitchCorrection = obj[QStringLiteral("playbackPitchCorrection")].toBool(true);
+    }
+    if (obj.contains(QStringLiteral("autoPlayOnLoad"))) {
+        cfg.autoPlayOnLoad = obj[QStringLiteral("autoPlayOnLoad")].toBool(true);
+    }
+    if (obj.contains(QStringLiteral("autoLoadCompanionSubtitle"))) {
+        cfg.autoLoadCompanionSubtitle = obj[QStringLiteral("autoLoadCompanionSubtitle")].toBool(true);
+    }
+    if (obj.contains(QStringLiteral("snapshotFormat"))) {
+        const QString fmt = obj[QStringLiteral("snapshotFormat")].toString().trimmed().toLower();
+        cfg.snapshotFormat = (fmt == QStringLiteral("jpg") || fmt == QStringLiteral("jpeg"))
+            ? QStringLiteral("jpg") : QStringLiteral("png");
+    }
+    if (obj.contains(QStringLiteral("snapshotSilentSave"))) {
+        cfg.snapshotSilentSave = obj[QStringLiteral("snapshotSilentSave")].toBool(false);
+    }
+    if (obj.contains(QStringLiteral("snapshotDir"))) {
+        cfg.snapshotDir = obj[QStringLiteral("snapshotDir")].toString().trimmed();
+    }
     if (obj.contains(QStringLiteral("seekStepSec"))) {
         cfg.seekStepSec = std::clamp(obj[QStringLiteral("seekStepSec")].toInt(5), 1, 30);
     }
@@ -304,6 +363,22 @@ void deserializeConfigFromJson(const QJsonObject& obj,
     }
     if (obj.contains(QStringLiteral("customProxyUrl"))) {
         cfg.customProxyUrl = obj[QStringLiteral("customProxyUrl")].toString().trimmed();
+    }
+    if (obj.contains(QStringLiteral("aiTranslateTargetLang"))) {
+        const QString lang = obj[QStringLiteral("aiTranslateTargetLang")].toString().trimmed();
+        if (!lang.isEmpty()) cfg.aiTranslateTargetLang = lang;
+    }
+    if (obj.contains(QStringLiteral("asrChunkDurationSec"))) {
+        cfg.asrChunkDurationSec = std::clamp(obj[QStringLiteral("asrChunkDurationSec")].toInt(18), 10, 45);
+    }
+    if (obj.contains(QStringLiteral("subtitleMaxLineChars"))) {
+        cfg.subtitleMaxLineChars = std::clamp(obj[QStringLiteral("subtitleMaxLineChars")].toInt(0), 0, 80);
+    }
+    if (obj.contains(QStringLiteral("subtitleMaxSegDurationSec"))) {
+        cfg.subtitleMaxSegDurationSec = std::clamp(obj[QStringLiteral("subtitleMaxSegDurationSec")].toDouble(0.0), 0.0, 30.0);
+    }
+    if (obj.contains(QStringLiteral("aiGlossaryPrompt"))) {
+        cfg.aiGlossaryPrompt = obj[QStringLiteral("aiGlossaryPrompt")].toString().trimmed();
     }
     if (obj.contains(QStringLiteral("defaultBurnStyle")) && obj[QStringLiteral("defaultBurnStyle")].isObject()) {
         const QJsonObject bs = obj[QStringLiteral("defaultBurnStyle")].toObject();
@@ -668,8 +743,22 @@ void AppSettings::updateConfig(const AppConfig& cfg) {
     m_config.silenceThresholdDb = std::clamp(m_config.silenceThresholdDb, -70.0, -10.0);
     m_config.silenceMinDurationSec = std::clamp(m_config.silenceMinDurationSec, 0.2, 5.0);
     m_config.aiRequestTimeoutSec = std::clamp(m_config.aiRequestTimeoutSec, 30, 600);
+    m_config.asrChunkDurationSec = std::clamp(m_config.asrChunkDurationSec, 10, 45);
+    m_config.subtitleMaxLineChars = std::clamp(m_config.subtitleMaxLineChars, 0, 80);
+    m_config.subtitleMaxSegDurationSec = std::clamp(m_config.subtitleMaxSegDurationSec, 0.0, 30.0);
+    m_config.customVideoCrf = std::clamp(m_config.customVideoCrf, 0, 40);
+    m_config.ffmpegMaxThreads = std::clamp(m_config.ffmpegMaxThreads, 0, 32);
+    m_config.recentFilesLimit = std::clamp(m_config.recentFilesLimit, 5, 50);
+    m_config.snapshotFormat = (m_config.snapshotFormat.trimmed().toLower() == QStringLiteral("jpg"))
+        ? QStringLiteral("jpg") : QStringLiteral("png");
+    if (m_config.aiTranslateTargetLang.trimmed().isEmpty()) {
+        m_config.aiTranslateTargetLang = QStringLiteral("英文");
+    }
     m_config.autosaveIntervalMin = std::clamp(m_config.autosaveIntervalMin, 0, 30);
     m_config.logRetentionDays = std::clamp(m_config.logRetentionDays, 1, 90);
+    while (m_config.recentFiles.size() > m_config.recentFilesLimit) {
+        m_config.recentFiles.removeLast();
+    }
     if (m_config.outputNameTemplate.trimmed().isEmpty()) {
         m_config.outputNameTemplate = QStringLiteral("{name}");
     }
@@ -790,7 +879,8 @@ void AppSettings::addRecentFile(const QString& filePath) {
     const QString cleaned = QDir::cleanPath(filePath);
     m_config.recentFiles.removeAll(cleaned);
     m_config.recentFiles.prepend(cleaned);
-    while (m_config.recentFiles.size() > 15) {
+    const int maxItems = std::clamp(m_config.recentFilesLimit, 5, 50);
+    while (m_config.recentFiles.size() > maxItems) {
         m_config.recentFiles.removeLast();
     }
     save();
@@ -930,8 +1020,18 @@ bool AppSettings::areSettingFieldsEqual(const AppConfig& a, const AppConfig& b) 
            a.defaultLoudnessStandard == b.defaultLoudnessStandard &&
            a.defaultVideoQuality == b.defaultVideoQuality &&
            a.defaultVideoEncoder == b.defaultVideoEncoder &&
+           a.defaultTwoPassLoudnorm == b.defaultTwoPassLoudnorm &&
+           a.customVideoCrf == b.customVideoCrf &&
+           a.ffmpegMaxThreads == b.ffmpegMaxThreads &&
+           a.exportCompanionSrt == b.exportCompanionSrt &&
            a.uiTheme == b.uiTheme &&
            a.realtimeSpectrumEnabled == b.realtimeSpectrumEnabled &&
+           a.playbackPitchCorrection == b.playbackPitchCorrection &&
+           a.autoPlayOnLoad == b.autoPlayOnLoad &&
+           a.autoLoadCompanionSubtitle == b.autoLoadCompanionSubtitle &&
+           a.snapshotFormat == b.snapshotFormat &&
+           a.snapshotSilentSave == b.snapshotSilentSave &&
+           a.snapshotDir == b.snapshotDir &&
            sameStyle(a.defaultBurnStyle, b.defaultBurnStyle) &&
            a.seekStepSec == b.seekStepSec &&
            sameDouble(a.silenceThresholdDb, b.silenceThresholdDb) &&
@@ -940,11 +1040,19 @@ bool AppSettings::areSettingFieldsEqual(const AppConfig& a, const AppConfig& b) 
            a.aiRequestTimeoutSec == b.aiRequestTimeoutSec &&
            a.networkProxyMode == b.networkProxyMode &&
            a.customProxyUrl == b.customProxyUrl &&
+           a.aiTranslateTargetLang == b.aiTranslateTargetLang &&
+           a.asrChunkDurationSec == b.asrChunkDurationSec &&
+           a.subtitleMaxLineChars == b.subtitleMaxLineChars &&
+           sameDouble(a.subtitleMaxSegDurationSec, b.subtitleMaxSegDurationSec) &&
+           a.aiGlossaryPrompt == b.aiGlossaryPrompt &&
            a.shortcutPreset == b.shortcutPreset &&
            a.autosaveIntervalMin == b.autosaveIntervalMin &&
            a.autoRestoreLastProject == b.autoRestoreLastProject &&
            a.beepOnQueueFinished == b.beepOnQueueFinished &&
            a.openFolderOnQueueFinished == b.openFolderOnQueueFinished &&
+           a.confirmDeleteSegment == b.confirmDeleteSegment &&
+           a.keepSelectionAfterExport == b.keepSelectionAfterExport &&
+           a.recentFilesLimit == b.recentFilesLimit &&
            a.outputNameTemplate == b.outputNameTemplate &&
            a.outputArchiveMode == b.outputArchiveMode &&
            a.outputDirAudio == b.outputDirAudio &&

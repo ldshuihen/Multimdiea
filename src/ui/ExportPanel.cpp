@@ -40,12 +40,32 @@ ExportPanel::ExportPanel(QWidget* parent)
     contentWidget->setStyleSheet(QStringLiteral("#exportScrollInner { background: transparent; }"));
     auto* root = new QVBoxLayout(contentWidget);
     root->setContentsMargins(2, 2, 10, 2);
-    root->setSpacing(8);
+    root->setSpacing(6);
 
-    // 0. Mode selector
-    auto* modeGroup = new QGroupBox(QStringLiteral("处理模式"), contentWidget);
-    auto* modeForm = new QFormLayout(modeGroup);
-    m_comboMode = new QComboBox(modeGroup);
+    // 0. Mode selector (aligned with collapsible inspector cards)
+    auto* modeGroup = new QFrame(contentWidget);
+    modeGroup->setObjectName(QStringLiteral("inspectorSection"));
+    auto* modeOuter = new QVBoxLayout(modeGroup);
+    modeOuter->setContentsMargins(0, 0, 0, 0);
+    modeOuter->setSpacing(0);
+
+    auto* modeHeader = new QWidget(modeGroup);
+    modeHeader->setObjectName(QStringLiteral("inspectorHeader"));
+    modeHeader->setFixedHeight(28);
+    auto* modeHeaderLay = new QHBoxLayout(modeHeader);
+    modeHeaderLay->setContentsMargins(10, 2, 10, 2);
+    auto* modeTitle = new QLabel(QStringLiteral("处理模式"), modeHeader);
+    modeTitle->setObjectName(QStringLiteral("panelSectionTitle"));
+    modeHeaderLay->addWidget(modeTitle);
+    modeOuter->addWidget(modeHeader);
+
+    auto* modeBody = new QWidget(modeGroup);
+    modeBody->setObjectName(QStringLiteral("inspectorBody"));
+    auto* modeForm = new QFormLayout(modeBody);
+    modeForm->setContentsMargins(10, 7, 10, 8);
+    modeForm->setSpacing(5);
+
+    m_comboMode = new QComboBox(modeBody);
     m_comboMode->addItem(exportModeDisplayName(ExportMode::AudioOnly), static_cast<int>(ExportMode::AudioOnly));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoTrimCopy), static_cast<int>(ExportMode::VideoTrimCopy));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::VideoMute), static_cast<int>(ExportMode::VideoMute));
@@ -59,13 +79,14 @@ ExportPanel::ExportPanel(QWidget* parent)
     m_comboMode->addItem(exportModeDisplayName(ExportMode::SpliceFilesAudio), static_cast<int>(ExportMode::SpliceFilesAudio));
     m_comboMode->addItem(exportModeDisplayName(ExportMode::SpliceFilesVideo), static_cast<int>(ExportMode::SpliceFilesVideo));
     modeForm->addRow(QStringLiteral("导出类型:"), m_comboMode);
+    modeOuter->addWidget(modeBody);
     root->addWidget(modeGroup);
 
     // 1. Audio encoding parameters drawer
     m_encGroup = new CollapsibleSection(QStringLiteral("音频编码参数"), true, contentWidget);
     QWidget* encBody = m_encGroup->bodyWidget();
     auto* encForm = new QFormLayout();
-    encForm->setSpacing(6);
+    encForm->setSpacing(5);
 
     m_comboFormat = new QComboBox(encBody);
     m_comboFormat->addItem(formatDisplayName(AudioOutputFormat::MP3), static_cast<int>(AudioOutputFormat::MP3));
@@ -990,6 +1011,51 @@ void ExportPanel::setExportMode(ExportMode mode) {
     }
 }
 
+ExportMode ExportPanel::currentExportMode() const {
+    return m_comboMode
+        ? static_cast<ExportMode>(m_comboMode->currentData().toInt())
+        : ExportMode::AudioOnly;
+}
+
+void ExportPanel::applySpliceResolutionAndFps(int targetW, int targetH, int targetFps) {
+    if (m_comboResolution) {
+        const int idx = m_comboResolution->findData(QSize(targetW, targetH));
+        m_comboResolution->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_comboFps) {
+        const int idx = m_comboFps->findData(targetFps);
+        m_comboFps->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    refreshSectionSummaries();
+}
+
+void ExportPanel::applySpliceAudioOptions(AudioOutputFormat fmt,
+                                          std::optional<int> bitrateKbps,
+                                          std::optional<int> sampleRate,
+                                          double crossfadeSec,
+                                          bool normalizeLoudness) {
+    if (m_comboFormat) {
+        const int idx = m_comboFormat->findData(static_cast<int>(fmt));
+        if (idx >= 0) m_comboFormat->setCurrentIndex(idx);
+    }
+    if (m_comboBitrate && bitrateKbps.has_value()) {
+        const int idx = m_comboBitrate->findData(*bitrateKbps);
+        if (idx >= 0) m_comboBitrate->setCurrentIndex(idx);
+    }
+    if (m_comboSampleRate) {
+        const int idx = m_comboSampleRate->findData(sampleRate.value_or(0));
+        m_comboSampleRate->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_spinSpliceCrossfade) {
+        m_spinSpliceCrossfade->setValue(std::clamp(crossfadeSec, 0.0, 5.0));
+    }
+    if (m_checkNormalize) {
+        m_checkNormalize->setChecked(normalizeLoudness);
+    }
+    onModeOrFormatChanged();
+    refreshSectionSummaries();
+}
+
 void ExportPanel::refreshTimelineClipList() {
     QSignalBlocker blk(m_listTimelineClips);
     m_listTimelineClips->clear();
@@ -1221,6 +1287,9 @@ void ExportPanel::applyDeliveryDefaults(const AppConfig& cfg) {
     }
     m_videoQuality = cfg.defaultVideoQuality;
     m_videoEncoder = cfg.defaultVideoEncoder;
+    if (m_checkTwoPassLoudnorm) {
+        m_checkTwoPassLoudnorm->setChecked(cfg.defaultTwoPassLoudnorm);
+    }
     setSubtitleBurnStyle(cfg.defaultBurnStyle);
     m_updatingUi = false;
     onModeOrFormatChanged();
@@ -1276,16 +1345,22 @@ void ExportPanel::onModeOrFormatChanged() {
                                     !m_editSubtitlePath->text().trimmed().isEmpty();
     const bool isConcat = (mode == ExportMode::ConcatKeepAudio || mode == ExportMode::ConcatKeepVideo);
     const bool isSplice = (mode == ExportMode::SpliceFilesAudio || mode == ExportMode::SpliceFilesVideo);
+    const bool isSpliceVideo = (mode == ExportMode::SpliceFilesVideo);
 
     m_encGroup->setVisible(isAudioEnc);
     m_dspGroup->setVisible(isAudioEnc || isVideoTransform);
-    m_videoGroup->setVisible(isVideoTransform || isSubBurn || isGif);
+    m_videoGroup->setVisible(isVideoTransform || isSubBurn || isGif || isSpliceVideo);
     if (m_watermarkRowWidget) {
-        m_watermarkRowWidget->setVisible(!isGif);
+        m_watermarkRowWidget->setVisible(!isGif && !isSpliceVideo);
     }
     if (m_videoGroup) {
-        m_videoGroup->setTitle(isGif ? QStringLiteral("GIF 动图尺寸与帧率")
-                                     : QStringLiteral("视频画面 / 水印与压制参数"));
+        if (isGif) {
+            m_videoGroup->setTitle(QStringLiteral("GIF 动图尺寸与帧率"));
+        } else if (isSpliceVideo) {
+            m_videoGroup->setTitle(QStringLiteral("拼接视频目标分辨率与帧率"));
+        } else {
+            m_videoGroup->setTitle(QStringLiteral("视频画面 / 水印与压制参数"));
+        }
     }
     m_metaGroup->setVisible(mode == ExportMode::AudioOnly);
     m_muxGroup->setVisible(isMux);
@@ -1299,6 +1374,11 @@ void ExportPanel::onModeOrFormatChanged() {
     if (m_subBurnGroup) {
         m_subBurnGroup->setTitle(isSoftSub ? QStringLiteral("软字幕无损封装设置")
                                            : QStringLiteral("视频字幕样式与硬烧录"));
+    }
+    if (m_btnSpliceFromLib) {
+        m_btnSpliceFromLib->setText(isSpliceVideo
+                                        ? QStringLiteral("+ 导入全部库视频")
+                                        : QStringLiteral("+ 导入全部媒体库"));
     }
     m_concatGroup->setVisible(isConcat);
     m_spliceGroup->setVisible(isSplice);
@@ -1489,6 +1569,9 @@ TranscodePreset ExportPanel::buildPreset() const {
     p.subtitleStyle = m_burnStyle;
     p.videoQuality = m_videoQuality;
     p.videoEncoder = m_videoEncoder;
+    const auto& appCfg = AppSettings::instance().config();
+    p.customVideoCrf = appCfg.customVideoCrf;
+    p.ffmpegMaxThreads = appCfg.ffmpegMaxThreads;
     p.keepSegments = m_keepSegments;
     p.spliceSources = m_spliceSources;
     p.segmentCrossfadeSec = (p.exportMode == ExportMode::SpliceFilesAudio && m_spinSpliceCrossfade)

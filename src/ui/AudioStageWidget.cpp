@@ -34,7 +34,7 @@ AudioStageWidget::AudioStageWidget(QWidget* parent)
     infoCol->setSpacing(8);
     infoCol->addStretch(1);
 
-    m_badgeLabel = new QLabel(QStringLiteral("MASTERING AUDIO DECK"), m_deckCard);
+    m_badgeLabel = new QLabel(QStringLiteral("音频母带监视台"), m_deckCard);
     m_badgeLabel->setObjectName(QStringLiteral("audioBadge"));
     m_badgeLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     infoCol->addWidget(m_badgeLabel);

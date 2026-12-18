@@ -32,6 +32,13 @@ public:
     void appendSpliceSource(const MediaAsset& asset);
     void setSpliceSourcesFromAssets(const std::vector<MediaAsset>& assets);
     void setExportMode(ExportMode mode);
+    void applySpliceResolutionAndFps(int targetW, int targetH, int targetFps);
+    void applySpliceAudioOptions(AudioOutputFormat fmt,
+                                 std::optional<int> bitrateKbps,
+                                 std::optional<int> sampleRate,
+                                 double crossfadeSec,
+                                 bool normalizeLoudness);
+    [[nodiscard]] ExportMode currentExportMode() const;
     void setDefaultOutputDir(const QString& dir);
     void applyDeliveryDefaults(const AppConfig& cfg);
     void setSubtitleBurnStyle(const SubtitleBurnStyle& style);

@@ -44,7 +44,7 @@ void SpectrumWidget::setHasAudio(bool hasAudio) {
         std::fill(m_oscSamples.begin(), m_oscSamples.end(), 0.0f);
         m_meterPeakL = m_meterPeakR = m_meterRmsL = m_meterRmsR = m_meterHoldL = m_meterHoldR = 0.0f;
         if (!m_spectrogramImg.isNull()) {
-            m_spectrogramImg.fill(mm::theme::isLight() ? QColor(246, 249, 253) : QColor(11, 14, 20));
+            m_spectrogramImg.fill(mm::theme::isLight() ? QColor(249, 248, 244) : QColor(12, 14, 17));
         }
     } else if (m_analysisEnabled && m_playing && !m_timer.isActive()) {
         m_timer.start();
@@ -71,7 +71,7 @@ void SpectrumWidget::setAnalysisEnabled(bool enabled) {
 
 void SpectrumWidget::refreshTheme() {
     if (!m_spectrogramImg.isNull()) {
-        m_spectrogramImg.fill(mm::theme::isLight() ? QColor(246, 249, 253) : QColor(11, 14, 20));
+        m_spectrogramImg.fill(mm::theme::isLight() ? QColor(249, 248, 244) : QColor(12, 14, 17));
     }
     update();
 }
@@ -86,7 +86,7 @@ void SpectrumWidget::resizeEvent(QResizeEvent* event) {
     const int w = std::max(64, width());
     const int h = std::max(48, height());
     QImage resized(w, h, QImage::Format_RGB32);
-    resized.fill(mm::theme::isLight() ? QColor(246, 249, 253) : QColor(11, 14, 20));
+    resized.fill(mm::theme::isLight() ? QColor(249, 248, 244) : QColor(12, 14, 17));
     if (!m_spectrogramImg.isNull()) {
         QPainter p(&resized);
         p.drawImage(QRect(0, 0, w, h), m_spectrogramImg);
@@ -256,10 +256,10 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
 
     const QRectF r = rect();
     const bool light = mm::theme::isLight();
-    painter.fillRect(r, light ? QColor(247, 250, 253) : QColor(11, 14, 20));
+    painter.fillRect(r, light ? QColor(249, 248, 244) : QColor(12, 14, 17));
 
     if (!m_hasAudio) {
-        painter.setPen(light ? QColor(100, 116, 139) : QColor(110, 124, 146));
+        painter.setPen(light ? QColor(123, 129, 142) : QColor(104, 114, 130));
         painter.drawText(r, Qt::AlignCenter, QStringLiteral("待接入音频信号  ·  支持 60fps 实时频谱 / 示波 / 语谱 / 电平表"));
         return;
     }
@@ -355,7 +355,7 @@ void SpectrumWidget::paintEvent(QPaintEvent* /*event*/) {
     }
 
     // Subtle horizontal grid lines
-    painter.setPen(QPen(light ? QColor(224, 231, 241) : QColor(25, 32, 44), 1.0));
+    painter.setPen(QPen(light ? QColor(226, 224, 216) : QColor(28, 32, 40), 1.0));
     painter.drawLine(QPointF(0, r.height() * 0.25), QPointF(r.width(), r.height() * 0.25));
     painter.drawLine(QPointF(0, r.height() * 0.50), QPointF(r.width(), r.height() * 0.50));
     painter.drawLine(QPointF(0, r.height() * 0.75), QPointF(r.width(), r.height() * 0.75));

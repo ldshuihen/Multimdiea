@@ -18,7 +18,8 @@ public:
     void startTranscription(const MediaAsset& asset,
                             int audioIndex,
                             const QString& modelPath,
-                            const QString& language = QStringLiteral("auto"));
+                            const QString& language = QStringLiteral("auto"),
+                            const QString& initialPrompt = {});
     void cancel();
 
     [[nodiscard]] static QString formatAsSrt(const std::vector<SubtitleSegment>& segments);

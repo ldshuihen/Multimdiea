@@ -348,6 +348,8 @@ struct TranscodePreset {
     SubtitleBurnStyle subtitleStyle;
     VideoQualityPreset videoQuality = VideoQualityPreset::Balanced;
     VideoEncoderBackend videoEncoder = VideoEncoderBackend::Auto;
+    int customVideoCrf = 0;   // 0 = follow VideoQualityPreset, else 1..40
+    int ffmpegMaxThreads = 0; // 0 = auto, else 1..32
     QString sourceAudioCodec;
     std::vector<SegmentMarker> keepSegments;
     double segmentCrossfadeSec = 0.0;

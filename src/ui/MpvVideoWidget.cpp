@@ -24,7 +24,7 @@ MpvVideoWidget::MpvVideoWidget(QWidget* parent)
     }
 
     mpv_set_option_string(m_mpv, "vo", "libmpv");
-    mpv_set_option_string(m_mpv, "background-color", mm::theme::isLight() ? "#f5f8fc" : "#0b0e14");
+    mpv_set_option_string(m_mpv, "background-color", mm::theme::isLight() ? "#f5f4ef" : "#0c0e11");
     mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
     mpv_set_option_string(m_mpv, "keep-open", "yes");
     mpv_set_option_string(m_mpv, "hr-seek", "yes");
@@ -54,23 +54,23 @@ MpvVideoWidget::MpvVideoWidget(QWidget* parent)
 void MpvVideoWidget::applyTheme(bool light) {
     if (!m_emptyOverlay) return;
     if (m_mpv && !m_emptyOverlay->isHidden()) {
-        mpv_set_property_string(m_mpv, "background-color", light ? "#f5f8fc" : "#0b0e14");
+        mpv_set_property_string(m_mpv, "background-color", light ? "#f5f4ef" : "#0c0e11");
     }
     if (light) {
         m_emptyOverlay->setStyleSheet(QStringLiteral(
-            "background-color: #f5f8fc; border: none; border-radius: 0px; padding: 18px;"));
+            "background-color: #f5f4ef; border: none; border-radius: 0px; padding: 18px;"));
         m_emptyOverlay->setText(QStringLiteral(
-            "<div style='color:#0f172a; font-size:15px; font-weight:700; margin-bottom:6px;'>"
+            "<div style='color:#17191e; font-size:15px; font-weight:700; margin-bottom:6px;'>"
             "媒体工作台监视视口</div>"
-            "<div style='color:#64748b; font-size:12px;'>"
+            "<div style='color:#6b7280; font-size:12px;'>"
             "拖放视频 / 音频 / 字幕（SRT / VTT / ASS / LRC 等）到此区域，或点击左上角「导入媒体」</div>"));
     } else {
         m_emptyOverlay->setStyleSheet(QStringLiteral(
-            "background-color: #0b0e14; border: none; border-radius: 0px; padding: 18px;"));
+            "background-color: #0c0e11; border: none; border-radius: 0px; padding: 18px;"));
         m_emptyOverlay->setText(QStringLiteral(
-            "<div style='color:#e2e8f0; font-size:15px; font-weight:700; margin-bottom:6px;'>"
+            "<div style='color:#edeff3; font-size:15px; font-weight:700; margin-bottom:6px;'>"
             "媒体工作台监视视口</div>"
-            "<div style='color:#64748b; font-size:12px;'>"
+            "<div style='color:#687282; font-size:12px;'>"
             "拖放视频 / 音频 / 字幕（SRT / VTT / ASS / LRC 等）到此区域，或点击左上角「导入媒体」</div>"));
     }
     update();
@@ -266,7 +266,7 @@ double MpvVideoWidget::currentSmoothTimeSec() const {
     return std::max(0.0, interpolated);
 }
 
-void MpvVideoWidget::loadFile(const QString& filePath, bool enableVideo) {
+void MpvVideoWidget::loadFile(const QString& filePath, bool enableVideo, bool autoPlay) {
     if (!m_mpv) {
         return;
     }
@@ -278,7 +278,7 @@ void MpvVideoWidget::loadFile(const QString& filePath, bool enableVideo) {
     m_clockSinceTimeObs.restart();
 
     mpv_set_property_string(m_mpv, "vid", enableVideo ? "auto" : "no");
-    setPaused(false);
+    setPaused(!autoPlay);
 
     const QByteArray utf8 = filePath.toUtf8();
     const char* cmd[] = {"loadfile", utf8.constData(), "replace", nullptr};
@@ -453,6 +453,13 @@ void MpvVideoWidget::setHardwareDecoding(bool enabled) {
         return;
     }
     mpv_set_property_string(m_mpv, "hwdec", enabled ? "auto-safe" : "no");
+}
+
+void MpvVideoWidget::setPitchCorrection(bool enabled) {
+    if (!m_mpv) {
+        return;
+    }
+    mpv_set_property_string(m_mpv, "audio-pitch-correction", enabled ? "yes" : "no");
 }
 
 QImage MpvVideoWidget::captureCurrentFrame() {

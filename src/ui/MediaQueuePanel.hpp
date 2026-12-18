@@ -33,6 +33,8 @@ public:
     [[nodiscard]] int visibleAssetCount() const;
 
     [[nodiscard]] const std::vector<MediaAsset>& assets() const { return m_assets; }
+    [[nodiscard]] std::vector<MediaAsset> libraryVideos() const;
+    [[nodiscard]] std::vector<MediaAsset> libraryAudios() const;
     [[nodiscard]] std::optional<MediaAsset> currentAsset() const;
     [[nodiscard]] std::vector<MediaAsset> selectedAssets() const;
 
@@ -44,6 +46,8 @@ signals:
     void assetsRemoved(const QStringList& assetIds);
     void compareAudioRequested(const mm::MediaAsset& asset);
     void addAssetToSpliceRequested(const mm::MediaAsset& asset);
+    void mergeVideosRequested(const std::vector<mm::MediaAsset>& videoAssets);
+    void mergeAudiosRequested(const std::vector<mm::MediaAsset>& audioAssets);
     void batchEnqueueRequested(const std::vector<mm::MediaAsset>& assets);
     void cancelTaskRequested(const QString& taskId);
     void retryTaskRequested(const QString& taskId);
@@ -81,6 +85,8 @@ private:
     int m_mediaFilterKind = 0; // 0=all, 1=video, 2=audio
     QListWidget* m_mediaList = nullptr;
     QPushButton* m_btnBatchQueue = nullptr;
+    QPushButton* m_btnMergeVideos = nullptr;
+    QPushButton* m_btnMergeAudios = nullptr;
     QPushButton* m_btnRemoveAsset = nullptr;
 
     QComboBox* m_comboQueueFilter = nullptr;

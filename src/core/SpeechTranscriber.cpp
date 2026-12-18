@@ -539,7 +539,8 @@ void SpeechTranscriber::cancel() {
 void SpeechTranscriber::startTranscription(const MediaAsset& asset,
                                            int audioIndex,
                                            const QString& modelPath,
-                                           const QString& language) {
+                                           const QString& language,
+                                           const QString& initialPrompt) {
     cancel();
     m_cancelFlag = std::make_shared<std::atomic_bool>(false);
     auto cancelFlag = m_cancelFlag;
@@ -565,7 +566,7 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
     };
 
     QThreadPool::globalInstance()->start([self, emitProgressSafe, emitSegmentSafe, emitFinishedSafe,
-                                          asset, audioIndex, modelPath, language, cancelFlag]() {
+                                          asset, audioIndex, modelPath, language, initialPrompt, cancelFlag]() {
         if (cancelFlag->load(std::memory_order_relaxed) || !self) {
             return;
         }
@@ -619,6 +620,8 @@ void SpeechTranscriber::startTranscription(const MediaAsset& asset,
         wparams.language = (language.isEmpty() || language == QStringLiteral("auto"))
             ? "auto"
             : langUtf8.constData();
+        const QByteArray promptUtf8 = initialPrompt.trimmed().toUtf8();
+        wparams.initial_prompt = promptUtf8.isEmpty() ? nullptr : promptUtf8.constData();
 
         wparams.progress_callback = [](whisper_context*, whisper_state*, int progress, void* user_data) {
             auto* data = static_cast<CallbackData*>(user_data);

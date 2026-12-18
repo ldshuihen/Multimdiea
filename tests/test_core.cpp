@@ -2459,6 +2459,248 @@ private slots:
         QVERIFY(softProbe.success);
         QCOMPARE(softProbe.asset.subtitleTracks.size(), std::size_t(1));
     }
+
+    void testMultiVideoSpliceTargetResolutionAndFps() {
+        ConvertTask spliceTarget;
+        spliceTarget.sourcePath = QStringLiteral("E:/clip1.mp4");
+        spliceTarget.outputPath = QStringLiteral("E:/merged.mp4");
+        spliceTarget.preset.exportMode = ExportMode::SpliceFilesVideo;
+        spliceTarget.preset.targetVideoWidth = 1920;
+        spliceTarget.preset.targetVideoHeight = 1080;
+        spliceTarget.preset.targetVideoFps = 60;
+        spliceTarget.preset.spliceSources = {
+            {QStringLiteral("E:/clip1.mp4"), QStringLiteral("clip1.mp4"), 0, 4.0, true, true, 1280, 720, 30.0},
+            {QStringLiteral("E:/clip2.mp4"), QStringLiteral("clip2.mp4"), 0, 3.0, false, true, 0, 0, 0.0}
+        };
+        const QString script = TranscodeQueueManager::buildSpliceFilterScript(spliceTarget);
+        QVERIFY(script.contains(QStringLiteral("scale=1920:1080:force_original_aspect_ratio=decrease")));
+        QVERIFY(script.contains(QStringLiteral("fps=60")));
+        QVERIFY(script.contains(QStringLiteral("color=c=black:s=1920x1080:r=60")));
+
+        // Real FFmpeg E2E: merge two differently-sized videos (320x180 + 480x270) into unified 640x360@24fps
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString ffmpegExe = TranscodeQueueManager::findFfmpegExecutable();
+        const QString v1 = tempDir.filePath(QStringLiteral("part1.mp4"));
+        const QString v2 = tempDir.filePath(QStringLiteral("part2.mp4"));
+
+        for (const auto& pair : QList<QPair<QString, QString>>{
+                 {v1, QStringLiteral("color=c=#0ea5e9:s=320x180:d=1.2:r=20")},
+                 {v2, QStringLiteral("color=c=#10b981:s=480x270:d=1.4:r=25")}}) {
+            QProcess p;
+            p.start(ffmpegExe, {
+                QStringLiteral("-y"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), pair.second,
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("sine=frequency=440:sample_rate=44100:duration=1.4"),
+                QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
+                QStringLiteral("-c:a"), QStringLiteral("aac"),
+                QStringLiteral("-shortest"),
+                pair.first
+            });
+            QVERIFY(p.waitForFinished(15000));
+            QCOMPARE(p.exitCode(), 0);
+        }
+
+        const ProbeResult p1 = MediaProbe::probeFile(v1);
+        const ProbeResult p2 = MediaProbe::probeFile(v2);
+        QVERIFY(p1.success && p2.success);
+
+        ConvertTask mergeTask;
+        mergeTask.sourcePath = v1;
+        mergeTask.sourceName = QStringLiteral("multi_merge");
+        mergeTask.preset.exportMode = ExportMode::SpliceFilesVideo;
+        mergeTask.preset.targetVideoWidth = 640;
+        mergeTask.preset.targetVideoHeight = 360;
+        mergeTask.preset.targetVideoFps = 24;
+        mergeTask.preset.spliceSources = {
+            {v1, p1.asset.fileName, 0, p1.asset.durationSec, true, true, 320, 180, 20.0},
+            {v2, p2.asset.fileName, 0, p2.asset.durationSec, true, true, 480, 270, 25.0}
+        };
+        mergeTask.preset.outputDir = tempDir.path();
+        mergeTask.expectedDurationSec = p1.asset.durationSec + p2.asset.durationSec;
+        mergeTask.outputPath = tempDir.filePath(QStringLiteral("merged_unified.mp4"));
+
+        TranscodeQueueManager q;
+        bool mergeDone = false;
+        connect(&q, &TranscodeQueueManager::taskFinished, this, [&](const ConvertTask& t) {
+            QVERIFY2(t.status == TaskStatus::Completed, qPrintable(t.errorMessage));
+            mergeDone = true;
+        });
+        q.enqueueTasks({mergeTask});
+        QTRY_VERIFY_WITH_TIMEOUT(mergeDone, 25000);
+
+        const ProbeResult mergedProbe = MediaProbe::probeFile(mergeTask.outputPath);
+        QVERIFY(mergedProbe.success);
+        QCOMPARE(mergedProbe.asset.kind, MediaKind::Video);
+        QVERIFY(mergedProbe.asset.videoTrack.has_value());
+        QCOMPARE(mergedProbe.asset.videoTrack->width, 640);
+        QCOMPARE(mergedProbe.asset.videoTrack->height, 360);
+        QVERIFY(mergedProbe.asset.durationSec >= 2.1);
+    }
+
+    void testEnterpriseExtendedSettingsAndPolicies() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const AppConfig origCfg = AppSettings::instance().config();
+
+        // 1. JSON export/import round-trip for all extended settings fields + dirty equality check
+        AppConfig mod = origCfg;
+        mod.playbackPitchCorrection = false;
+        mod.autoPlayOnLoad = false;
+        mod.realtimeSpectrumEnabled = false;
+        mod.autoLoadCompanionSubtitle = false;
+        mod.snapshotFormat = QStringLiteral("jpg");
+        mod.snapshotSilentSave = true;
+        mod.snapshotDir = tempDir.path();
+        mod.aiTranslateTargetLang = QStringLiteral("日文");
+        mod.asrChunkDurationSec = 28;
+        mod.subtitleMaxLineChars = 16;
+        mod.subtitleMaxSegDurationSec = 5.5;
+        mod.aiGlossaryPrompt = QStringLiteral("Antigravity, FFmpeg");
+        mod.defaultTwoPassLoudnorm = false;
+        mod.customVideoCrf = 19;
+        mod.ffmpegMaxThreads = 6;
+        mod.exportCompanionSrt = true;
+        mod.confirmDeleteSegment = true;
+        mod.keepSelectionAfterExport = false;
+        mod.recentFilesLimit = 7;
+        QVERIFY(!AppSettings::areSettingFieldsEqual(origCfg, mod));
+
+        AppSettings::instance().updateConfig(mod);
+        const QString jsonFile = tempDir.filePath(QStringLiteral("ext_settings.json"));
+        QVERIFY(AppSettings::instance().exportConfigJson(jsonFile, false));
+
+        AppSettings::instance().updateConfig(origCfg);
+        QVERIFY(AppSettings::instance().importConfigJson(jsonFile));
+        const AppConfig imported = AppSettings::instance().config();
+        QCOMPARE(imported.playbackPitchCorrection, false);
+        QCOMPARE(imported.autoPlayOnLoad, false);
+        QCOMPARE(imported.realtimeSpectrumEnabled, false);
+        QCOMPARE(imported.autoLoadCompanionSubtitle, false);
+        QCOMPARE(imported.snapshotFormat, QStringLiteral("jpg"));
+        QCOMPARE(imported.snapshotSilentSave, true);
+        QCOMPARE(imported.snapshotDir, tempDir.path());
+        QCOMPARE(imported.aiTranslateTargetLang, QStringLiteral("日文"));
+        QCOMPARE(imported.asrChunkDurationSec, 28);
+        QCOMPARE(imported.subtitleMaxLineChars, 16);
+        QCOMPARE(imported.subtitleMaxSegDurationSec, 5.5);
+        QCOMPARE(imported.aiGlossaryPrompt, QStringLiteral("Antigravity, FFmpeg"));
+        QCOMPARE(imported.defaultTwoPassLoudnorm, false);
+        QCOMPARE(imported.customVideoCrf, 19);
+        QCOMPARE(imported.ffmpegMaxThreads, 6);
+        QCOMPARE(imported.exportCompanionSrt, true);
+        QCOMPARE(imported.confirmDeleteSegment, true);
+        QCOMPARE(imported.keepSelectionAfterExport, false);
+        QCOMPARE(imported.recentFilesLimit, 7);
+
+        // 2. recentFilesLimit enforcement + clearRecentFiles
+        for (int i = 0; i < 10; ++i) {
+            const QString f = tempDir.filePath(QStringLiteral("clip_%1.mp4").arg(i));
+            QFile fp(f);
+            QVERIFY(fp.open(QIODevice::WriteOnly));
+            fp.write("0");
+            fp.close();
+            AppSettings::instance().addRecentFile(f);
+        }
+        QCOMPARE(AppSettings::instance().config().recentFiles.size(), 7);
+        AppSettings::instance().clearRecentFiles();
+        QVERIFY(AppSettings::instance().config().recentFiles.isEmpty());
+        AppSettings::instance().updateConfig(origCfg);
+
+        // 3. AiSpeechService::applySubtitleFormattingPolicy splits long duration & wraps lines
+        std::vector<SubtitleSegment> rawCues;
+        SubtitleSegment longCue;
+        longCue.index = 1;
+        longCue.startSec = 0.0;
+        longCue.endSec = 10.0;
+        longCue.text = QStringLiteral("第一段话用于测试超长字幕分段，第二段话确保能够按标点进行自然切分，第三段话用来验证多行自动换行效果。");
+        rawCues.push_back(longCue);
+
+        const auto formatted = AiSpeechService::applySubtitleFormattingPolicy(rawCues, 14, 4.0);
+        QVERIFY(formatted.size() >= 3);
+        for (std::size_t i = 0; i < formatted.size(); ++i) {
+            QCOMPARE(formatted[i].index, static_cast<int>(i) + 1);
+            QVERIFY(formatted[i].endSec > formatted[i].startSec);
+        }
+
+        // 4. Custom CRF & FFmpeg max threads propagate to FFmpeg command builder
+        ConvertTask encTask;
+        encTask.sourcePath = QStringLiteral("E:/in.mp4");
+        encTask.outputPath = QStringLiteral("E:/out.mp4");
+        encTask.preset.exportMode = ExportMode::VideoTranscodeTransform;
+        encTask.preset.videoEncoder = VideoEncoderBackend::SoftwareX264;
+        encTask.preset.customVideoCrf = 18;
+        encTask.preset.ffmpegMaxThreads = 4;
+        const QString cmdStr = TranscodeQueueManager::buildFfmpegArgs(encTask, QStringLiteral("E:/tmp_enc.mp4")).join(QLatin1Char(' '));
+        QVERIFY(cmdStr.contains(QStringLiteral("-crf 18")));
+        QVERIFY(cmdStr.contains(QStringLiteral("-threads 4")));
+    }
+
+    void testMultiAudioSpliceMixedSampleRatesEndToEnd() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString ff = TranscodeQueueManager::findFfmpegExecutable();
+        const QString a1 = tempDir.filePath(QStringLiteral("track1_44k.wav"));
+        const QString a2 = tempDir.filePath(QStringLiteral("track2_48k.wav"));
+
+        {
+            QProcess p;
+            p.start(ff, {
+                QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("sine=f=440:r=44100:d=1.4"),
+                QStringLiteral("-ac"), QStringLiteral("1"), a1
+            });
+            QVERIFY(p.waitForFinished(15000));
+            QCOMPARE(p.exitCode(), 0);
+        }
+        {
+            QProcess p;
+            p.start(ff, {
+                QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("sine=f=523.25:r=48000:d=1.4"),
+                QStringLiteral("-ac"), QStringLiteral("2"), a2
+            });
+            QVERIFY(p.waitForFinished(15000));
+            QCOMPARE(p.exitCode(), 0);
+        }
+
+        const ProbeResult p1 = MediaProbe::probeFile(a1);
+        const ProbeResult p2 = MediaProbe::probeFile(a2);
+        QVERIFY(p1.success && p2.success);
+
+        ConvertTask mergeTask;
+        mergeTask.sourcePath = a1;
+        mergeTask.sourceName = QStringLiteral("audio_merge");
+        mergeTask.preset.exportMode = ExportMode::SpliceFilesAudio;
+        mergeTask.preset.format = AudioOutputFormat::WAV;
+        mergeTask.preset.sampleRate = 48000;
+        mergeTask.preset.segmentCrossfadeSec = 0.2;
+        mergeTask.preset.spliceSources = {
+            {a1, p1.asset.fileName, 0, p1.asset.durationSec, false, true, 0, 0, 0.0},
+            {a2, p2.asset.fileName, 0, p2.asset.durationSec, false, true, 0, 0, 0.0}
+        };
+        mergeTask.preset.outputDir = tempDir.path();
+        mergeTask.expectedDurationSec = p1.asset.durationSec + p2.asset.durationSec - 0.2;
+        mergeTask.outputPath = tempDir.filePath(QStringLiteral("merged_audio_48k.wav"));
+
+        TranscodeQueueManager q;
+        bool done = false;
+        connect(&q, &TranscodeQueueManager::taskFinished, this, [&](const ConvertTask& t) {
+            QVERIFY2(t.status == TaskStatus::Completed, qPrintable(t.errorMessage));
+            done = true;
+        });
+        q.enqueueTasks({mergeTask});
+        QTRY_VERIFY_WITH_TIMEOUT(done, 25000);
+
+        const ProbeResult outProbe = MediaProbe::probeFile(mergeTask.outputPath);
+        QVERIFY(outProbe.success);
+        QCOMPARE(outProbe.asset.kind, MediaKind::Audio);
+        QVERIFY(outProbe.asset.hasAudio);
+        QCOMPARE(outProbe.asset.audioTracks.front().sampleRate, 48000);
+        QVERIFY(outProbe.asset.durationSec >= 2.3);
+    }
 };
 
 QTEST_MAIN(MultimediaCoreTest)
